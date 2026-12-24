@@ -1,474 +1,277 @@
-import streamlit as st
-import pandas as pd
-import plotly.express as px
+import math
+import re
 import time
 from datetime import datetime
-import random
-import platform
-import subprocess
+
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from config import EVIDENCE_WINDOW
+from firewall import normalize_ip
+from logger import read_recent_logs
+from security_agent import describe_minutes
+
+HOUR = 60 * 60
+AGENT_TIMEOUT = 10
+
+MODES = {
+    "demo": (st.info, "**Modo demonstração.** Os ataques são encenados e o firewall desta máquina não é alterado."),
+    "observar": (st.warning, "**Modo observação.** Os sensores são reais, mas nada é bloqueado: o painel mostra o que "
+                             "o agente faria."),
+    "proteger": (st.success, "**Modo proteção.** Os sensores e os bloqueios são reais."),
+}
+# O \ufe0f pede o emoji colorido: a fonte do Streamlit tem um desenho próprio, minúsculo, para estes dois
+ROBOT, LOCK = "🤖\ufe0f", "🔒\ufe0f"
+ICONS = {"registrar": "📝", "monitorar": "👁️", "bloquear": "🛡️"}
+AUTHORS = {"ia": f"{ROBOT} IA", "regras": "⚙️ Regras", "manual": "👤 Manual"}
+
+# Séries do gráfico: nome, tipos de evento e cor nos temas claro e escuro (distinguíveis por daltônicos)
+SERIES = [
+    ("Falha de login", ("login_falhou", "conexao_recusada"), "#257de0", "#338ced"),
+    ("Contato na porta-isca", ("porta_isca",), "#f47230", "#e76624"),
+    ("Login aceito", ("login_aceito",), "#00b894", "#00a888"),
+]
+BUCKET = 2 * 60
+
+
+def plain(text):
+    """Neutraliza Markdown para exibir texto que não foi escrito por este código"""
+    return re.sub(r"([\\`*_{}\[\]()#+\-.!|<>~$:])", r"\\\1", str(text))
+
+
+def ago(seconds):
+    seconds = max(0, int(seconds))
+    if seconds < 3:
+        return "agora"
+    if seconds < 60:
+        return f"há {seconds} s"
+    return f"há {describe_minutes(seconds // 60)}"
+
+
+def clock(timestamp):
+    return datetime.fromtimestamp(timestamp).strftime("%d/%m %H:%M:%S")
+
 
 class SecurityUI:
-    """Classe para gerenciar a interface do usuário do sistema de segurança"""
-    
-    def __init__(self, config, logger, network_monitor, security_agent, threat_intel):
+    """Painel de acompanhamento. Só observa: o agente trabalha igual com ele aberto ou fechado"""
+
+    def __init__(self, config, storage, threat_intel):
         self.config = config
-        self.logger = logger
-        self.network_monitor = network_monitor
-        self.security_agent = security_agent
+        self.storage = storage
         self.threat_intel = threat_intel
-    
+        self.blocked_label = "Seriam bloqueados" if config.mode == "observar" else "Bloqueados"
+
     def run(self):
-        """Iniciar a interface Streamlit"""
-        # Configurações da página
-        st.set_page_config(page_title="Agente Autônomo de Segurança", layout="wide")
-        
-        # Inicializar estado da sessão
-        self._initialize_session_state()
-        
-        # Simulação automática de ataques
-        self._auto_simulate_attack()
-        
-        # Renderizar componentes da UI
-        self._render_header()
-        self._render_metrics()
-        self._render_controls()
-        self._render_logs()
-        self._render_sidebar()
-        self._render_threat_intelligence()
-        
-        # Atualização automática a cada 5 segundos
-        time.sleep(5)  # Esperar 5 segundos
-        st.rerun()  # Atualizar a página automaticamente
-    
-    def _initialize_session_state(self):
-        """Inicializa todos os estados da sessão diretamente"""
-        if "blocked_ips" not in st.session_state:
-            st.session_state.blocked_ips = set()
-        if "threat_stats" not in st.session_state:
-            st.session_state.threat_stats = {'high': 0, 'medium': 0, 'low': 0}
-        if "activity_log" not in st.session_state:
-            st.session_state.activity_log = []
-        if "monitoring_active" not in st.session_state:
-            st.session_state.monitoring_active = True
-        if "monitoring_cycles" not in st.session_state:
-            st.session_state.monitoring_cycles = 0
-        if "last_attack_time" not in st.session_state:
-            st.session_state.last_attack_time = 0
-    
-    def _auto_simulate_attack(self):
-        """Simulação automática de ataques"""
-        current_time = time.time()
-        
-        # Verificar se é o primeiro carregamento da página
-        first_load = False
-        if "last_page_load" not in st.session_state:
-            st.session_state.last_page_load = current_time
-            first_load = True
-            
-        # Simular ataques em sequência no primeiro carregamento
-        if first_load:
-            # Gerar 3 ataques iniciais (1 de cada tipo)
-            self._simulate_attack_by_level("high")
-            self._simulate_attack_by_level("medium")
-            self._simulate_attack_by_level("low")
-            st.session_state.last_attack_time = current_time
-            
-        # Realizar ciclo de monitoramento a cada 10 segundos
-        if "last_monitoring_time" not in st.session_state:
-            st.session_state.last_monitoring_time = 0
-            
-        if current_time - st.session_state.last_monitoring_time >= 10:
-            self.network_monitor.start_monitoring()
-            st.session_state.last_monitoring_time = current_time
-            
-        # Simular um ataque a cada 7 segundos
-        if current_time - st.session_state.last_attack_time >= 7:
-            self._simulate_random_attack()
-            st.session_state.last_attack_time = current_time
-    
-    def _simulate_attack_by_level(self, risk_level):
-        """Simula um ataque de nível específico (alto, médio ou baixo)"""
-        # Lista de IPs por categoria de risco
-        high_risk_ips = [
-            "192.168.1." + str(random.randint(1, 254)),
-            "10.0.0." + str(random.randint(1, 254)),
-            "172.16.0." + str(random.randint(1, 254))
-        ]
-        
-        medium_risk_ips = [
-            "8.8.8." + str(random.randint(1, 254)),
-            "1.1.1." + str(random.randint(1, 254)),
-            "208.67.222." + str(random.randint(1, 254))
-        ]
-        
-        low_risk_ips = [
-            "216.58.215." + str(random.randint(1, 254)),
-            "151.101." + str(random.randint(1, 254)),
-            "13.32." + str(random.randint(1, 254))
-        ]
-        
-        # Configurar com base no nível solicitado
-        if risk_level == "high":
-            selected_ip = random.choice(high_risk_ips)
-            risk_text = "ALTO"
-            log_type = 'error'
-            threat_types = ["Tentativa de Acesso Não Autorizado", "Execução de Código Remoto", "Ataque de Força Bruta"]
-            threat_details = ["Padrão de ataque conhecido detectado", "Tráfego malicioso detectado"]
-        elif risk_level == "medium":
-            selected_ip = random.choice(medium_risk_ips)
-            risk_text = "MÉDIO"
-            log_type = 'warning'
-            threat_types = ["Atividade de Rede Suspeita", "Transferência Incomum de Dados", "Conexão Suspeita"]
-            threat_details = ["Padrão de tráfego incomum", "Tráfego suspeito detectado"]
-        else:  # baixo
-            selected_ip = random.choice(low_risk_ips)
-            risk_text = "BAIXO"
-            log_type = 'info'
-            threat_types = ["Atividade Incomum", "Acesso a Recursos Sensíveis", "Comportamento Fora de Padrão"]
-            threat_details = ["Possível falso positivo", "Comportamento incomum detectado"]
-        
-        # Seleciona protocolos e portas
-        protocol = random.choice(["TCP", "UDP", "HTTP", "HTTPS", "DNS"])
-        port = random.randint(1, 65535)
-        
-        # Registra o alerta
-        log_message = f"⚠️ ATAQUE SIMULADO: {random.choice(threat_types)} de {selected_ip}:{port} via {protocol} - Risco {risk_text}"
-        self.logger.log_activity(log_message, log_type)
-        
-        # Envia para análise no security agent
-        threat_data = {
-            "ip": selected_ip,
-            "type": random.choice(threat_types),
-            "details": random.choice(threat_details),
-            "timestamp": datetime.now().isoformat(),
-            "risk_level": risk_level
-        }
-        
-        # Analisar a ameaça
-        self.security_agent.analyze_threat(threat_data)
-    
-    def _render_logs(self):
-        """Renderiza seção de logs"""
-        st.subheader("📝 Logs em Tempo Real")
-        log_container = st.empty()
-        
-        # Mostrar logs recentes
-        logs = self.logger.get_recent_logs(30)
-        log_text = "\n".join([f"{log['timestamp']} - {log['message']}" for log in logs])
-        log_container.text_area("Últimos 30 logs", log_text, height=400)
-    
-    def _render_header(self):
-        """Renderiza o cabeçalho da aplicação"""
-        st.title("🤖 Agente Autônomo de Segurança Cibernética")
-        st.markdown("### 🔄 Sistema Autônomo Ativo - Ataques Simulados a cada 7 segundos")
-        
-        # Informação sobre atualização automática
-        st.success("✅ Sistema completamente autônomo: simula ataques a cada 7 segundos e atualiza os logs automaticamente a cada 5 segundos.")
-        
-        # Esconder botões de simulação manual já que agora é automático
-        if st.checkbox("📊 Mostrar Controles Manuais", value=False):
-            col1, col2 = st.columns(2)
-            with col1:
-                if st.button("🔄 Forçar Ciclo de Monitoramento", use_container_width=True):
-                    self.network_monitor.start_monitoring()
-            
-            with col2:
-                if st.button("⚠️ Forçar Detecção de Ameaça", use_container_width=True):
-                    self._simulate_random_attack()
-    
-    def _render_metrics(self):
-        """Renderiza métricas principais"""
-        col1, col2, col3, col4 = st.columns(4)
-        col1.metric("IPs Bloqueados", len(st.session_state.blocked_ips))
-        col2.metric("IPs em Monitoramento", len(st.session_state.get("monitored_ips", set())))
-        col3.metric("IPs em Honeypot", len(st.session_state.get("honeypot_ips", set())))
-        col4.metric("Ciclos de Monitoramento", st.session_state.get("monitoring_cycles", 0))
-        
-        # Adicionar gráfico opcional se houver dados suficientes
-        if st.session_state.threat_stats["high"] > 0 or st.session_state.threat_stats["medium"] > 0 or st.session_state.threat_stats["low"] > 0:
-            data = {
-                "Tipo": ["Alto", "Médio", "Baixo"],
-                "Quantidade": [
-                    st.session_state.threat_stats["high"],
-                    st.session_state.threat_stats["medium"],
-                    st.session_state.threat_stats["low"]
-                ]
-            }
-            df = pd.DataFrame(data)
-            fig = px.pie(df, values="Quantidade", names="Tipo", title="Distribuição de Ameaças")
-            st.plotly_chart(fig, use_container_width=True)
-    
-    def _render_controls(self):
-        """Renderiza controles simplificados"""
-        with st.container():
-            st.subheader("📊 Monitoramento de Rede")
-            
-            # Status de monitoramento automático
-            st.success("✅ Sistema de Monitoramento Ativo")
-            
-            # Seção para verificar bloqueio real
-            st.subheader("🔍 Verificação de Bloqueio Real")
-            with st.expander("Verificar se um IP está bloqueado no firewall"):
-                if "blocked_ips" in st.session_state and len(st.session_state.blocked_ips) > 0:
-                    st.write("#### IPs atualmente bloqueados no sistema:")
-                    blocked_list = list(st.session_state.blocked_ips)
-                    
-                    for ip in blocked_list:
-                        col1, col2 = st.columns([4, 1])
-                        with col1:
-                            st.write(f"🛑 **{ip}**")
-                        with col2:
-                            if st.button(f"Verificar", key=f"check_{ip}"):
-                                is_blocked = self._check_ip_blocked(ip)
-                                if is_blocked:
-                                    st.success(f"✅ O IP {ip} está realmente bloqueado no firewall")
-                                else:
-                                    st.error(f"❌ O IP {ip} NÃO está bloqueado no firewall")
-                else:
-                    st.info("Nenhum IP foi bloqueado ainda.")
-                    
-                st.write("---")
-                st.write("Teste o bloqueio tentando pingar o IP:")
-                st.code("ping 192.168.1.100")
-                st.write("Se o IP estiver bloqueado, você verá erros de timeout ou falha na conexão.")
-    
-    def _check_ip_blocked(self, ip):
-        """Verifica se um IP está realmente bloqueado no firewall
-        
-        Args:
-            ip (str): O IP a verificar
-            
-        Returns:
-            bool: True se estiver bloqueado, False caso contrário
-        """
-        try:
-            system = platform.system().lower()
-            
-            if system == "windows":
-                rule_name = f"BlockIP-{ip.replace('.', '-')}"
-                check_command = f'netsh advfirewall firewall show rule name="{rule_name}"'
-                result = subprocess.run(check_command, shell=True, capture_output=True, text=True)
-                
-                return "No rules match the specified criteria" not in result.stdout
-                
-            elif system == "linux":
-                check_command = f"sudo iptables -C INPUT -s {ip} -j DROP"
-                result = subprocess.run(check_command, shell=True, capture_output=True)
-                
-                return result.returncode == 0
-                
-            else:
-                return False
-                
-        except Exception as e:
-            self.logger.log_activity(f"Erro ao verificar bloqueio do IP {ip}: {str(e)}", 'error')
-            return False
-    
-    def _simulate_random_attack(self):
-        """Simula um ataque com nível de risco variado com chances iguais"""
-        # Decidir o nível de risco (33% para cada)
-        risk_chance = random.random()
-        
-        # Lista de IPs por categoria de risco
-        high_risk_ips = [
-            "192.168.1." + str(random.randint(1, 254)),
-            "10.0.0." + str(random.randint(1, 254)),
-            "172.16.0." + str(random.randint(1, 254)),
-            "45.33." + str(random.randint(1, 254)) + "." + str(random.randint(1, 254)),
-            "104.131." + str(random.randint(1, 254)) + "." + str(random.randint(1, 254)),
-            "185.25." + str(random.randint(1, 254)) + "." + str(random.randint(1, 254))
-        ]
-        
-        medium_risk_ips = [
-            "8.8.8." + str(random.randint(1, 254)),
-            "1.1.1." + str(random.randint(1, 254)),
-            "208.67.222." + str(random.randint(1, 254)),
-            "195.12." + str(random.randint(1, 254)) + "." + str(random.randint(1, 254))
-        ]
-        
-        low_risk_ips = [
-            "216.58.215." + str(random.randint(1, 254)),
-            "151.101." + str(random.randint(1, 254)) + "." + str(random.randint(1, 254)),
-            "13.32." + str(random.randint(1, 254)) + "." + str(random.randint(1, 254))
-        ]
-        
-        # Selecionar nível de risco e IP correspondente (33% cada)
-        if risk_chance < 0.33:  # 33% chance alta
-            risk_level = "high"
-            selected_ip = random.choice(high_risk_ips)
-            risk_text = "ALTO"
-            log_type = 'error'
-            threat_types = [
-                "Tentativa de Acesso Não Autorizado",
-                "Injeção de SQL",
-                "Execução de Código Remoto",
-                "Ataque de Força Bruta",
-                "Propagação de Malware",
-                "Comunicação com Servidor C&C",
-                "Varredura de Vulnerabilidades"
-            ]
-            threat_details = [
-                "Padrão de ataque conhecido detectado",
-                "Múltiplas tentativas de autenticação falhas",
-                "Tráfego malicioso detectado",
-                "Assinatura de exploit conhecida",
-                "Comportamento consistente com roubo de dados"
-            ]
-        elif risk_chance < 0.66:  # 33% chance média
-            risk_level = "medium"
-            selected_ip = random.choice(medium_risk_ips)
-            risk_text = "MÉDIO"
-            log_type = 'warning'
-            threat_types = [
-                "Atividade de Rede Suspeita",
-                "Comportamento Anômalo de Usuário",
-                "Transferência Incomum de Dados",
-                "Conexão Suspeita",
-                "Tentativa de Acesso a Recurso Restrito"
-            ]
-            threat_details = [
-                "Padrão de tráfego incomum",
-                "Comunicação com domínio recentemente registrado",
-                "Tráfego suspeito detectado",
-                "Volume de dados anormal"
-            ]
-        else:  # 33% chance baixa
-            risk_level = "low"
-            selected_ip = random.choice(low_risk_ips)
-            risk_text = "BAIXO"
-            log_type = 'info'
-            threat_types = [
-                "Atividade Incomum",
-                "Tentativa de Login de Nova Localização",
-                "Acesso a Recursos Sensíveis",
-                "Comportamento Fora de Padrão",
-                "Alteração de Configuração"
-            ]
-            threat_details = [
-                "Possível falso positivo",
-                "Comportamento incomum detectado",
-                "Pequeno desvio de comportamento padrão"
-            ]
-        
-        # Seleciona protocolos e portas
-        protocol = random.choice(["TCP", "UDP", "HTTP", "HTTPS", "DNS", "SMB", "RDP", "SSH"])
-        port = random.randint(1, 65535)
-        
-        # Registra o alerta
-        log_message = f"⚠️ ATAQUE SIMULADO: {random.choice(threat_types)} de {selected_ip}:{port} via {protocol} - Risco {risk_text}"
-        self.logger.log_activity(log_message, log_type)
-        
-        # Envia para análise no security agent
-        threat_data = {
-            "ip": selected_ip,
-            "type": random.choice(threat_types),
-            "details": random.choice(threat_details),
-            "timestamp": datetime.now().isoformat(),
-            "risk_level": risk_level
-        }
-        
-        # Analisar a ameaça
-        self.security_agent.analyze_threat(threat_data)
-    
-    def _render_sidebar(self):
-        """Renderiza a barra lateral com informações essenciais"""
-        st.sidebar.title("Sistema Autônomo Ativo")
-        
-        # Status do sistema
-        if st.session_state.get('monitoring_active', False):
-            st.sidebar.success("Sistema de Monitoramento Ativo")
+        """Renderiza a página. Só as partes vivas se atualizam, sem recarregar o resto"""
+        st.title("🛡️ Agente Autônomo de Segurança")
+        show, message = MODES[self.config.mode]
+        show(message)
+        self._render_live()
+        self._render_activity()
+        self._render_details()
+        with st.sidebar:
+            self._render_ip_search()
+            self._render_manual_control()
+
+    def _agent_state(self):
+        """Estado publicado pelo agente, ou None se ele não deu sinal de vida recentemente"""
+        state = self.storage.get_state("agent")
+        return state if state and time.time() - state["time"] < AGENT_TIMEOUT else None
+
+    # Partes vivas
+
+    @st.fragment(run_every=2)
+    def _render_live(self):
+        """Situação atual e decisões mais recentes"""
+        state = self._agent_state()
+        if state:
+            decider = f"{AUTHORS['ia']} ({state['ai_model']})"
+            if state["ai_problem"]:
+                decider = f"⚙️ regras de reserva, pois a IA está indisponível ({state['ai_problem']})"
+            sensors = ", ".join(f"{name} ({status})" for name, status in state["sensors"].items())
+            st.markdown(f"🟢 **Agente ativo** {ago(time.time() - state['started'])} · Quem decide: {plain(decider)} · "
+                        f"Firewall: {plain(state['firewall'])} · Sensores: {plain(sensors)}")
         else:
-            st.sidebar.warning("Sistema de Monitoramento Inativo")
-        
-        # Lista de IPs Monitorados
-        if st.session_state.get('monitored_ips'):
-            st.sidebar.subheader("IPs Monitorados")
-            for ip in st.session_state.monitored_ips:
-                st.sidebar.text(f"• {ip}")
-        
-        # Lista de IPs em Honeypot
-        if st.session_state.get('honeypot_ips'):
-            st.sidebar.subheader("IPs em Honeypot 🍯")
-            for ip in st.session_state.honeypot_ips:
-                st.sidebar.text(f"• {ip}")
-        
-        # Lista de IPs Bloqueados
-        if st.session_state.get('blocked_ips'):
-            st.sidebar.subheader("IPs Bloqueados")
-            for ip in st.session_state.blocked_ips:
-                st.sidebar.text(f"• {ip}")
-    
-    def _render_threat_intelligence(self):
-        """Renderiza seção de inteligência de ameaças"""
-        st.subheader("🔍 Inteligência de Ameaças")
-        
-        # Campo de busca de IP
-        ip_to_check = st.text_input("Buscar informações de IP")
-        if ip_to_check and st.button("Pesquisar"):
-            self._display_threat_intelligence(ip_to_check)
-    
-    def _display_threat_intelligence(self, ip):
-        """Exibe informações de inteligência de ameaças na interface"""
-        st.info("⏳ Analisando IP... O agente está pensando.")
-        
-        # Verificar se o sistema está usando LLM ou regras offline
-        is_using_llm = not self.threat_intel.offline_mode and self.threat_intel.llm is not None
-        
-        # Obter dados das "APIs" (simuladas ou reais)
-        vt_data = self.threat_intel.check_virustotal(ip)
-        abuse_data = self.threat_intel.check_abuseipdb(ip)
-        
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            st.write("**VirusTotal**")
-            if "error" not in vt_data:
-                st.metric("Detecções Maliciosas", vt_data["malicious"])
-                st.metric("Detecções Suspeitas", vt_data["suspicious"])
-                st.metric("Detecções Inofensivas", vt_data["harmless"])
-            else:
-                st.error(vt_data["error"])
-        
-        with col2:
-            st.write("**AbuseIPDB**")
-            if "error" not in abuse_data:
-                st.metric("Score de Confiança", f"{abuse_data['abuse_confidence_score']}%")
-                st.metric("Total de Relatórios", abuse_data["total_reports"])
-                if abuse_data["last_reported_at"]:
-                    st.write(f"Último relatório: {abuse_data['last_reported_at']}")
-            else:
-                st.error(abuse_data["error"])
-        
-        # Análise de ameaça
-        if "error" not in vt_data and "error" not in abuse_data:
-            threat_intel = self.threat_intel.analyze_threat_intelligence(ip)
-            
-            # Mostrar emblema LLM se estiver usando modelo
-            risk_level_text = threat_intel['level']
-            if is_using_llm:
-                st.subheader(f"Análise de Ameaça: {risk_level_text} 🤖")
-                st.info("Análise aprimorada por IA usando modelo de linguagem")
-            else:
-                st.subheader(f"Análise de Ameaça: {risk_level_text}")
-            
-            # Barra de progresso com cor baseada no risco
-            risk_color = "red" if risk_level_text == "ALTO" else "orange" if risk_level_text == "MÉDIO" else "green"
-            st.markdown(
-                f"""
-                <div style="background-color: #1E1E1E; border-radius: 10px; padding: 10px;">
-                    <div style="background-color: {risk_color}; width: {min(threat_intel['score'] * 10, 100)}%; 
-                    height: 20px; border-radius: 5px;"></div>
-                </div>
-                """, 
-                unsafe_allow_html=True
-            )
-            
-            if threat_intel["details"]:
-                st.write("**Detalhes:**")
-                for detail in threat_intel["details"]:
-                    st.write(f"- {detail}")
-            
-            # Botão para bloquear IP
-            if st.button(f"Bloquear IP {ip}"):
-                result = self.security_agent.block_ip(ip)
-                st.write(f"IP {ip} {result}") 
+            st.error("**Agente parado.** Nada está sendo monitorado. Inicie com `python run_agent.py`.")
+
+        decisions = self.storage.count_decisions(time.time() - 24 * HOUR)
+        total = sum(row["total"] for row in decisions)
+        by_ai = sum(row["total"] for row in decisions if row["author"] == "ia")
+        columns = st.columns(4)
+        columns[0].metric(f"{self.blocked_label} agora", len(self.storage.active_blocks()), border=True)
+        columns[1].metric("Em observação", len(self.storage.watchlist()), border=True)
+        columns[2].metric("Decisões em 24h", total, border=True)
+        columns[3].metric("Decididas pela IA", f"{by_ai / total:.0%}" if total else "–", border=True,
+                          help="As demais foram decididas pelas regras de reserva, usadas quando a IA não responde.")
+
+        st.subheader("Decisões do agente")
+        recent = self.storage.latest_by_ip(5)
+        if not recent:
+            st.caption("Nenhuma decisão ainda. Elas aparecem aqui assim que houver evidência contra um IP.")
+        for decision in recent:
+            self._render_decision(decision)
+
+    def _render_decision(self, decision):
+        """Um cartão por IP: a decisão atual, o porquê e como ela evoluiu"""
+        # Do resultado "bloqueado por 1h" ou "falha ao bloquear: motivo" fica só o começo
+        earlier = [re.split(" por |[,:]", item["outcome"])[0]
+                   for item in reversed(self.storage.recent_decisions(5, decision["ip"]))
+                   if decision["time"] - EVIDENCE_WINDOW < item["time"] and item["id"] < decision["id"]]
+        with st.container(border=True, gap="xsmall"):
+            with st.container(horizontal=True, horizontal_alignment="distribute"):
+                st.markdown(f"{ICONS[decision['action']]} **{decision['ip']}** · {plain(decision['outcome'])}",
+                            width="content")
+                st.markdown(AUTHORS[decision["author"]], width="content")
+            st.markdown(plain(decision["justification"]))
+            notes = [ago(time.time() - decision["time"]), decision["attack_type"]]
+            if decision["confidence"] is not None:
+                notes.append(f"{decision['confidence']}% de confiança")
+            if decision["seconds"] is not None:
+                notes.append(f"decidido em {decision['seconds']:.1f} s".replace(".", ","))
+            if decision["author"] == "ia":
+                notes.append("evidência: " + "; ".join(decision["reasons"]))
+            if earlier:
+                notes.append("antes: " + " → ".join(dict.fromkeys(earlier)))
+            if decision["adjustment"]:
+                notes.append(f"{LOCK} trava: {decision['adjustment']}")
+            st.caption(plain(" · ".join(notes)))
+
+    @st.fragment(run_every=10)
+    def _render_activity(self):
+        """Gráfico de eventos na última hora"""
+        st.subheader("Atividade na última hora")
+        table = self._activity_table()
+        if not table[[name for name, *_ in SERIES]].to_numpy().any():
+            st.caption("Nenhum evento na última hora.")
+            return
+        st.plotly_chart(self._activity_chart(table), width="stretch", key="activity",
+                        config={"displayModeBar": False})
+        with st.expander("Ver em tabela"):
+            busy = table[table.drop(columns="Horário").sum(axis=1) > 0]
+            st.dataframe(busy.assign(Horário=busy["Horário"].dt.strftime("%H:%M")), hide_index=True, width="stretch")
+
+    def _activity_table(self):
+        """Conta os eventos de cada série em intervalos de dois minutos"""
+        end = math.floor(time.time() / BUCKET) * BUCKET
+        starts = range(end - HOUR + BUCKET, end + BUCKET, BUCKET)
+        table = pd.DataFrame({"Horário": [datetime.fromtimestamp(start) for start in starts]})
+        events = self.storage.events_since(starts[0])
+        for name, kinds, *_ in SERIES:
+            counts = dict.fromkeys(starts, 0)
+            for event in events:
+                start = math.floor(event["time"] / BUCKET) * BUCKET
+                if event["kind"] in kinds and start in counts:
+                    counts[start] += 1
+            table[name] = list(counts.values())
+        return table
+
+    @staticmethod
+    def _activity_chart(table):
+        dark = getattr(st.context.theme, "type", None) == "dark"
+        figure = go.Figure()
+        for name, _, light_color, dark_color in SERIES:
+            figure.add_bar(name=name, x=table["Horário"], y=table[name], hovertemplate="%{y}",
+                           marker={"color": dark_color if dark else light_color,
+                                   # Vão da cor do fundo entre os segmentos empilhados
+                                   "line": {"width": 1, "color": "#171614" if dark else "#ffffff"}})
+        figure.update_layout(
+            barmode="stack", bargap=0.35, barcornerradius=4, hovermode="x unified", height=280,
+            margin={"l": 0, "r": 0, "t": 8, "b": 0},
+            legend={"orientation": "h", "y": 1.02, "yanchor": "bottom", "x": 0, "traceorder": "normal"},
+        )
+        figure.update_xaxes(tickformat="%H:%M", hoverformat="%H:%M", showgrid=False)
+        figure.update_yaxes(title="Eventos a cada 2 min", rangemode="tozero", tickformat=",d", nticks=5)
+        return figure
+
+    @st.fragment(run_every=5)
+    def _render_details(self):
+        """Listas completas, para quem quiser se aprofundar"""
+        blocked, watched, history, alerts, log = st.tabs(
+            [self.blocked_label, "Em observação", "Histórico de decisões", "Alertas", "Log"])
+        now = time.time()
+        with blocked:
+            self._render_table([{
+                "IP": block["ip"], "Desde": clock(block["created"]),
+                "Libera em": describe_minutes(math.ceil((block["expires"] - now) / 60)),
+                "Decidido por": AUTHORS[block["author"]], "Motivo": block["reason"],
+            } for block in self.storage.active_blocks()], "Nenhum IP bloqueado agora.")
+        with watched:
+            self._render_table([{
+                "IP": item["ip"], "Desde": clock(item["since"]),
+                "Termina em": describe_minutes(math.ceil((item["until"] - now) / 60)), "Motivo": item["reason"],
+            } for item in self.storage.watchlist()], "Nenhum IP em observação.")
+        with history:
+            self._render_table([{
+                "Horário": clock(item["time"]), "IP": item["ip"], "Resultado": item["outcome"],
+                "Tipo": item["attack_type"], "Decidido por": AUTHORS[item["author"]],
+                "Justificativa": item["justification"], "Trava": item["adjustment"],
+            } for item in self.storage.recent_decisions(100)], "Nenhuma decisão ainda.")
+        with alerts:
+            self._render_table([{
+                "Horário": clock(item["time"]), "Mensagem": item["message"],
+                "Envio": ", ".join(f"{name}: {result}" for name, result in item["delivery"].items()) or "só no painel",
+            } for item in self.storage.recent_alerts(50)], "Nenhum alerta ainda.")
+        with log:
+            st.code("\n".join(read_recent_logs(self.config.log_file)) or "Log vazio.", language=None)
+
+    @staticmethod
+    def _render_table(rows, empty_message):
+        if rows:
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        else:
+            st.caption(empty_message)
+
+    # Barra lateral
+
+    def _render_ip_search(self):
+        st.header("Consultar um IP")
+        with st.form("search", border=False):
+            text = st.text_input("Endereço IP", placeholder="Ex.: 45.33.32.156")
+            if st.form_submit_button("Pesquisar", width="stretch"):
+                try:
+                    ip = normalize_ip(text)
+                    st.session_state.search_result = {"ip": ip, "virustotal": self.threat_intel.check_virustotal(ip),
+                                               "abuseipdb": self.threat_intel.check_abuseipdb(ip)}
+                except ValueError:
+                    st.session_state.search_result = None
+                    st.error("Digite um endereço IP válido.")
+        if st.session_state.get("search_result"):
+            self._render_search_result(**st.session_state.search_result)
+
+    def _render_search_result(self, ip, virustotal, abuseipdb):
+        level = self.threat_intel.analyze_threat_intelligence(virustotal, abuseipdb)
+        st.markdown(f"**{ip}** · reputação: **{level.lower()}**")
+        st.caption("VirusTotal: " + virustotal.get("error", f"{virustotal.get('malicious')} detecções maliciosas"))
+        st.caption("AbuseIPDB: " + abuseipdb.get(
+            "error", f"{abuseipdb.get('abuse_confidence_score')}% de confiança de abuso, "
+                     f"{abuseipdb.get('total_reports')} relatos"))
+        known = self.storage.recent_decisions(1, ip)
+        st.caption("Neste agente: " + (f"{plain(known[0]['outcome'])} em {clock(known[0]['time'])}" if known
+                                       else "nunca avaliado"))
+
+    def _render_manual_control(self):
+        with st.expander("Intervenção manual (opcional)"):
+            st.caption("O agente não precisa disto para trabalhar. Use apenas para corrigir uma decisão.")
+            text = st.text_input("IP", key="manual_ip")
+            offline = self._agent_state() is None
+            for action, label in (("bloquear", "Bloquear por 1h"), ("desbloquear", "Desbloquear")):
+                st.button(label, width="stretch", disabled=offline, on_click=self._ask_agent, args=(action, text),
+                          help="O agente está parado." if offline else None)
+            self._render_reply()
+
+    def _ask_agent(self, action, text):
+        try:
+            st.session_state.request = self.storage.add_request(action, normalize_ip(text))
+        except ValueError:
+            st.session_state.request = None
+            st.toast("Digite um endereço IP válido.", icon="⚠️")
+
+    @st.fragment(run_every=1)
+    def _render_reply(self):
+        """Mostra a resposta do agente ao último pedido"""
+        request = st.session_state.get("request") and self.storage.request(st.session_state.request)
+        if not request:
+            return
+        show = {"pendente": st.info, "feito": st.success, "recusado": st.warning}[request["status"]]
+        show(plain(request["reply"] or "Aguardando o agente…"))
