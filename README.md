@@ -9,6 +9,13 @@ Um agente que defende um servidor Linux sozinho. Ele percebe ataques de negaçã
 - 🍯 **Porta-isca**: um serviço falso que denuncia quem procura brechas
 - 📊 **Painel ao vivo**: mostra cada decisão, quem decidiu e por quê, com alertas também no Telegram e no Discord
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/painel-escuro.png">
+  <img src="docs/painel-claro.png" alt="Painel do agente na demonstração. No alto, o aviso de um SYN flood em andamento e quantos IPs estão bloqueados ou em observação. Abaixo, as últimas decisões, entre elas uma injeção de SQL e um ataque conjunto de 15 IPs, todos bloqueados.">
+</picture>
+
+*O painel durante a demonstração. A imagem foi feita sem a chave da IA, por isso quem aparece decidindo são as regras de reserva.*
+
 | Ataque | Como o agente percebe |
 |---|---|
 | TCP flood | conta as conexões de cada IP e, quando a fila de um serviço enche, acha quem ocupa lugar sem pedir nada |
@@ -245,6 +252,7 @@ O GitHub roda tudo isso sozinho a cada pull request, no Linux e no Windows.
 ├── config.py                # Opções do .env e valores ajustáveis
 ├── logger.py, quota.py      # Log em arquivo e limite de uso
 ├── deploy/                  # Serviço do systemd
+├── docs/                    # Imagens deste README
 ├── tests/
 ├── .github/                 # Testes automáticos no GitHub
 ├── dados/                   # Criada ao rodar: um banco por modo, com 30 dias de histórico
