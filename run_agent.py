@@ -11,8 +11,10 @@ from firewall import FirewallError, NftFirewall, SimulatedFirewall
 from logger import SecurityLogger
 from network_monitor import DecoySensor, DemoSensor, NetworkMonitor, SSHLogSensor
 from notification import NotificationSystem
+from risk import assess, collect_facts, max_block_minutes
 from security_agent import SecurityAgent
 from storage import Storage
+from threat_intelligence import AIUnavailable, ThreatIntelligence
 
 HEARTBEAT_TIMEOUT = 6
 
@@ -51,13 +53,39 @@ def clear_firewall():
     print("Todos os bloqueios do agente foram removidos do firewall.")
 
 
+def check_keys():
+    """Usa cada serviço do .env uma vez, de verdade, para conferir as chaves sem esperar um ataque"""
+    config = Config()
+    intel = ThreatIntelligence(config)
+    brute_force = [{"kind": "login_falhou", "time": n, "details": {"user": "root", "known": True, "port": n}}
+                   for n in range(12)]
+    facts = collect_facts(brute_force)
+    score = assess(facts).score
+    try:
+        decision = intel.decide(facts, score, max_block_minutes(score))
+        print(f"IA ({config.ai_model}): ok, decidiu {decision.action} em {decision.seconds:.1f} s. "
+              f"{decision.justification}")
+    except AIUnavailable as e:
+        print(f"IA ({config.ai_model}): {e}")
+    for name, check in (("VirusTotal", intel.check_virustotal), ("AbuseIPDB", intel.check_abuseipdb)):
+        print(f"{name}: {check('8.8.8.8').get('error', 'ok')}")
+    for name, result in NotificationSystem(config).deliver("✅ Teste do Agente Autônomo de Segurança").items():
+        print(f"{name}: {result}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--painel", action="store_true", help="abre também o painel no navegador")
     parser.add_argument("--limpar-firewall", action="store_true", help="remove todos os bloqueios do agente e sai")
+    parser.add_argument("--testar-chaves", action="store_true", help="usa cada serviço do .env uma vez e sai")
     args = parser.parse_args()
     try:
-        clear_firewall() if args.limpar_firewall else start(args.painel)
+        if args.limpar_firewall:
+            clear_firewall()
+        elif args.testar_chaves:
+            check_keys()
+        else:
+            start(args.painel)
     except ConfigError as e:
         sys.exit(f"Configuração inválida: {e}")
     except FirewallError as e:
@@ -75,7 +103,8 @@ def start(with_panel):
 
     logger = SecurityLogger(config.log_file, console=True)
     firewall = NftFirewall() if config.mode == "proteger" else SimulatedFirewall()
-    agent = SecurityAgent(config, logger, storage, firewall, NotificationSystem(config, storage, logger))
+    agent = SecurityAgent(config, logger, storage, firewall, NotificationSystem(config, storage, logger),
+                          ThreatIntelligence(config))
     agent.restore_blocks()
     monitor = NetworkMonitor(build_sensors(config, agent, logger), logger)
     agent.sensors = monitor.sensors

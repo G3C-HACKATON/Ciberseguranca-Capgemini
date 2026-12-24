@@ -58,6 +58,9 @@ class Config:
         if self.mode != "demo" and platform.system() != "Linux":
             raise ConfigError(f"o modo '{self.mode}' só funciona no Linux. Neste sistema, use MODO=demo.")
 
+        self.ai_model = (os.getenv("IA_MODELO") or "gpt-6-luna").strip()
+        self.ai_max_per_hour = self._number("IA_MAX_POR_HORA", 600, 10_000)
+        self.demo_alerts = self._flag("ALERTAS_NA_DEMO")
         self.decoy_port = self._number("PORTA_ISCA", 2222, 65535)
         self.allow_lan_block = self._flag("BLOQUEAR_REDE_LOCAL")
         self.protected_ips = [item.strip() for item in os.getenv("IPS_PROTEGIDOS", "").split(",") if item.strip()]

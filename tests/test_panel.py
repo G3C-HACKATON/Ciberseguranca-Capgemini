@@ -13,6 +13,7 @@ from network_monitor import parse_sshd_message
 from notification import NotificationSystem
 from security_agent import SecurityAgent
 from storage import Storage
+from threat_intelligence import ThreatIntelligence
 
 MAIN = str(Path(__file__).resolve().parent.parent / "main.py")
 ATTACKER = "203.0.113.5"
@@ -31,7 +32,7 @@ def live_agent():
     config, logger = Config(), MemoryLogger()
     storage = Storage(config.database)
     agent = SecurityAgent(config, logger, storage, SimulatedFirewall(), NotificationSystem(config, storage, logger),
-                          workers=ImmediateWorkers())
+                          ThreatIntelligence(config), workers=ImmediateWorkers())
     for port in range(12):
         agent.submit({**parse_sshd_message(f"Failed password for root from {ATTACKER} port {port} ssh2"),
                       "time": time.time()})
@@ -59,6 +60,16 @@ def test_mostra_o_que_o_agente_decidiu(panel, live_agent):
     # Três decisões sobre o mesmo atacante aparecem como um cartão com a trajetória
     assert texts(panel.markdown).count(ATTACKER) == 1
     assert "antes: registrado → em observação" in texts(panel.caption).replace("\\", "")
+
+
+def test_mostra_quem_decide(panel, openai, live_agent):
+    panel.run()
+    assert "Quem decide: 🤖\ufe0f IA (gpt-6-luna)" in texts(panel.markdown).replace("\\", "")
+    openai.failure = (401, "invalid_api_key")
+    live_agent.threat_intel.check_ai()
+    live_agent._send_heartbeat()
+    panel.run()
+    assert "regras de reserva, pois a IA está indisponível (chave recusada)" in texts(panel.markdown).replace("\\", "")
 
 
 def test_o_painel_nao_age_sozinho(panel, live_agent, commands):

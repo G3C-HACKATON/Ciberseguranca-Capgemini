@@ -1,6 +1,7 @@
 # O teto de versão evita que uma atualização incompatível quebre o app, como aconteceu com o LangChain
 streamlit>=1.69,<2
 langchain-openai>=1.8,<2
+pydantic>=2.12,<3
 plotly>=7.3,<8
 pandas>=3.1,<4
 requests>=2.34,<3

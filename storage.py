@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS watchlist (
     ip TEXT PRIMARY KEY, since REAL NOT NULL, until REAL NOT NULL, reason TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS reputation (ip TEXT PRIMARY KEY, time REAL NOT NULL, data TEXT NOT NULL);
+
 CREATE TABLE IF NOT EXISTS requests (
     id INTEGER PRIMARY KEY, time REAL NOT NULL, action TEXT NOT NULL, ip TEXT NOT NULL,
     status TEXT NOT NULL, reply TEXT NOT NULL
@@ -43,7 +45,8 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
-JSON_COLUMNS = ("details", "reasons", "facts", "delivery")
+JSON_COLUMNS = ("details", "reasons", "facts", "delivery", "data")
+REPUTATION_LIFETIME = 24 * 60 * 60
 
 
 class Storage:
@@ -172,6 +175,18 @@ class Storage:
     def watchlist(self):
         return self._rows("SELECT * FROM watchlist WHERE until > ? ORDER BY since DESC", self._clock())
 
+    # Reputação
+
+    def save_reputation(self, ip, data):
+        self._execute("DELETE FROM reputation WHERE ip = ?", ip)
+        self._insert("reputation", ip=ip, time=self._clock(), data=data)
+
+    def reputation(self, ip):
+        """O que as fontes externas disseram sobre o IP nas últimas 24h, ou None"""
+        rows = self._rows("SELECT data FROM reputation WHERE ip = ? AND time > ?",
+                          ip, self._clock() - REPUTATION_LIFETIME)
+        return rows[0]["data"] if rows else None
+
     # Pedidos feitos pelo painel
 
     def add_request(self, action, ip):
@@ -207,5 +222,5 @@ class Storage:
     def purge(self, before):
         """Apaga o histórico antigo para o banco não crescer sem limite"""
         for table, column in (("events", "time"), ("decisions", "time"), ("alerts", "time"), ("requests", "time"),
-                              ("blocks", "expires"), ("watchlist", "until")):
+                              ("reputation", "time"), ("blocks", "expires"), ("watchlist", "until")):
             self._execute(f"DELETE FROM {table} WHERE {column} < ?", before)
