@@ -237,7 +237,7 @@ def read_syn_overflow() -> tuple[int, int]:
     Devolve quantos o kernel conteve, com SYN cookies, e quantos perdeu, por estar com essa proteção desligada.
     """
     rows = [line.split() for line in read_lines("/proc/net/netstat") if line.startswith("TcpExt:")]
-    counters = dict(zip(*rows, strict=True)) if len(rows) == 2 else {}
+    counters = dict(zip(*rows, strict=False)) if len(rows) == 2 else {}
     return int(counters.get("TCPReqQFullDoCookies", 0)), int(counters.get("TCPReqQFullDrop", 0))
 
 

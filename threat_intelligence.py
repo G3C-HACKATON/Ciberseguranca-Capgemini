@@ -58,8 +58,8 @@ IP tenha uma única.
 - Muitos IPs na mesma enxurrada, sem completar pedidos ou pedindo demais, são um ataque distribuído (DDoS). O serviço \
 só volta quando todos são cortados, mesmo que cada um pareça pequeno sozinho, e a sua decisão vale para todos eles. \
 Se só têm dezenas de conexões, pode ser um pico de visitas.
-- Um DDoS de outros IPs em andamento pode ser a distração para uma invasão. Nessa hora, seja mais firme com quem tenta \
-entrar, injeta SQL ou procura brechas. Quem só visita o site não tem culpa do ataque dos outros.
+- Um DDoS de outros IPs em andamento pode ser a distração para uma invasão. Nessa hora, seja mais firme com os sinais \
+de invasão. Quem só visita o site ou erra a própria senha com calma não tem culpa do ataque dos outros.
 - Injeção de SQL é a tentativa de ler ou alterar o banco de dados do site por dentro do endereço da página. Uma só pode \
 ser coincidência com o texto de uma busca. Várias, ou de mais de uma técnica, são ataque.
 - A porta-isca é um serviço falso, sem uso legítimo. Um contato pode ser engano ou varredura genérica. Vários indicam \
