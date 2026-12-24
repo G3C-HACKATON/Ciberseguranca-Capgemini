@@ -146,11 +146,12 @@ def check_firewall(street):
     time.sleep(2)
     assert street.visit(ATTACKER) and not firewall.is_blocked(ATTACKER), "o kernel deveria ter liberado sozinho"
 
+    firewall.block(ATTACKER, 100)
     firewall.block(ATTACKER6, 100)
-    assert not street.visit(ATTACKER6)
-    firewall.unblock(ATTACKER6)
-    firewall.unblock(ATTACKER6)  # repetir não é erro
-    assert street.visit(ATTACKER6)
+    assert not street.visit(ATTACKER) and not street.visit(ATTACKER6)
+    firewall.unblock(ATTACKER, ATTACKER6)
+    firewall.unblock(ATTACKER, ATTACKER6)  # repetir não é erro
+    assert street.visit(ATTACKER) and street.visit(ATTACKER6)
 
     firewall.block(ATTACKER, 100)
     firewall.restore({NEIGHBOR: 100})

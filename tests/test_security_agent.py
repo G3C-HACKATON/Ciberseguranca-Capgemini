@@ -1,3 +1,4 @@
+import re
 import threading
 
 import pytest
@@ -111,6 +112,22 @@ def test_quem_faz_barulho_nao_esconde_o_ataque_de_outro(agent, storage, clock):
         agent.step()
     assert agent.firewall.is_blocked("45.33.32.200") and agent.firewall.is_blocked(ATTACKER)
     assert not agent._waiting, "a contagem da fila deveria ter voltado a zero"
+
+
+def test_o_historico_nao_atrasa_a_defesa(storage, attack):
+    """Percorrer 30 dias de decisões a cada IP novo deixaria a defesa para trás num ataque de centenas"""
+    queries = []
+    storage._db.set_trace_callback(queries.append)
+    attack(10)
+    storage._db.set_trace_callback(None)
+    plans = [
+        step["detail"]
+        for query in queries
+        if query.startswith("SELECT")
+        for step in storage._db.execute(f"EXPLAIN QUERY PLAN {query}")
+    ]
+    assert any("decisions" in plan for plan in plans) and any("events" in plan for plan in plans)
+    assert not [plan for plan in plans if re.match("SCAN (TABLE )?(decisions|events)", plan)]
 
 
 def test_num_ataque_de_muitos_ips_a_reputacao_nao_atrasa_a_defesa(storage, clock, monkeypatch):
@@ -231,14 +248,17 @@ def test_quem_passa_a_ser_protegido_e_liberado_ao_reiniciar(agent, storage, atta
     assert not storage.active_blocks() and not agent.firewall.is_blocked("45.33.32.156")
 
 
-def test_bloqueio_vencido_tambem_sai_do_firewall(agent, clock, attack, monkeypatch):
-    """O prazo do kernel fica para trás se a máquina for suspensa: quem manda é o banco"""
-    attack(10)
+def test_bloqueios_vencidos_saem_do_firewall_de_uma_vez(agent, storage, clock, ddos, monkeypatch):
+    """O prazo do kernel fica para trás se a máquina for suspensa: quem manda é o banco.
+
+    Os de um ataque grande vencem juntos, e soltar um por vez deixaria a defesa parada por segundos.
+    """
+    ddos(BOTS)
     released = []
-    monkeypatch.setattr(agent.firewall, "unblock", released.append)
+    monkeypatch.setattr(agent.firewall, "unblock", lambda *ips: released.append(sorted(ips)))
     clock.advance(61 * 60)
     agent.step()
-    assert released == [ATTACKER]
+    assert released == [sorted(BOTS)] and not storage.active_blocks()
 
 
 def test_erro_inesperado_na_decisao_e_registrado_e_nao_trava_o_ip(agent, storage, attack, monkeypatch):

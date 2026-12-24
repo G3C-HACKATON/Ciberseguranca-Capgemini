@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     justification TEXT NOT NULL, adjustment TEXT NOT NULL, outcome TEXT NOT NULL, seconds REAL,
     score INTEGER NOT NULL, reasons TEXT NOT NULL, facts TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS decisions_by_ip ON decisions (ip);
 CREATE INDEX IF NOT EXISTS decisions_by_time ON decisions (time);
 
 CREATE TABLE IF NOT EXISTS blocks (
@@ -162,10 +163,11 @@ class Storage:
 
     def expire_blocks(self) -> list[str]:
         """Encerra os bloqueios vencidos e devolve os IPs liberados"""
+        now = self._clock()
         with self._lock:
-            expired = self._rows("SELECT ip FROM blocks WHERE status = 'ativo' AND expires <= ?", self._clock())
-            for block in expired:
-                self.end_block(block["ip"], "expirado")
+            expired = self._rows("SELECT ip FROM blocks WHERE status = 'ativo' AND expires <= ?", now)
+            if expired:
+                self._execute("UPDATE blocks SET status = 'expirado' WHERE status = 'ativo' AND expires <= ?", now)
         return [block["ip"] for block in expired]
 
     def count_blocks(self, ip: str, since: float) -> int:
