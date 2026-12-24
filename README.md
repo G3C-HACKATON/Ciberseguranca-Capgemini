@@ -225,6 +225,8 @@ Os testes não acessam a internet nem alteram o firewall da máquina. O bloqueio
 
 O `pyproject.toml` traz as regras de estilo e de tipos. No VS Code ou no VSCodium, com as extensões Ruff e Pylance ou BasedPyright, não deve aparecer nenhum aviso.
 
+O GitHub roda tudo isso sozinho a cada pull request, no Linux e no Windows.
+
 ## Estrutura do projeto
 
 ```
@@ -244,6 +246,7 @@ O `pyproject.toml` traz as regras de estilo e de tipos. No VS Code ou no VSCodiu
 ├── logger.py, quota.py      # Log em arquivo e limite de uso
 ├── deploy/                  # Serviço do systemd
 ├── tests/
+├── .github/                 # Testes automáticos no GitHub
 ├── dados/                   # Criada ao rodar: um banco por modo, com 30 dias de histórico
 └── logs/                    # Criada ao rodar: um arquivo por modo
 ```
