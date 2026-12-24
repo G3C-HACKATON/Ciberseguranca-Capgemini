@@ -13,18 +13,34 @@ from network_monitor import DecoySensor, DemoSensor, NetworkMonitor, SSHLogSenso
 from risk import assess, collect_facts
 
 
-@pytest.mark.parametrize("line, kind, user, known", [
-    ("Failed password for root from 203.0.113.5 port 51234 ssh2", "login_falhou", "root", True),
-    ("Failed password for invalid user admin from 203.0.113.5 port 51234 ssh2", "login_falhou", "admin", False),
-    ("Failed keyboard-interactive/pam for maria from 203.0.113.5 port 51234 ssh2", "login_falhou", "maria", True),
-    ("Invalid user Admin from 203.0.113.5 port 51234", "conexao_recusada", "admin", False),
-    ("Connection closed by invalid user test 203.0.113.5 port 51234 [preauth]", "conexao_recusada", "test", False),
-    ("Connection closed by authenticating user root 203.0.113.5 port 51234 [preauth]",
-     "conexao_recusada", "root", True),
-    ("Disconnecting authenticating user root 203.0.113.5 port 51234: Too many authentication failures [preauth]",
-     "conexao_recusada", "root", True),
-    ("Accepted publickey for joao from 203.0.113.5 port 51234 ssh2: ED25519 SHA256:abc", "login_aceito", "joao", True),
-])
+@pytest.mark.parametrize(
+    "line, kind, user, known",
+    [
+        ("Failed password for root from 203.0.113.5 port 51234 ssh2", "login_falhou", "root", True),
+        ("Failed password for invalid user admin from 203.0.113.5 port 51234 ssh2", "login_falhou", "admin", False),
+        ("Failed keyboard-interactive/pam for maria from 203.0.113.5 port 51234 ssh2", "login_falhou", "maria", True),
+        ("Invalid user Admin from 203.0.113.5 port 51234", "conexao_recusada", "admin", False),
+        ("Connection closed by invalid user test 203.0.113.5 port 51234 [preauth]", "conexao_recusada", "test", False),
+        (
+            "Connection closed by authenticating user root 203.0.113.5 port 51234 [preauth]",
+            "conexao_recusada",
+            "root",
+            True,
+        ),
+        (
+            "Disconnecting authenticating user root 203.0.113.5 port 51234: Too many authentication failures [preauth]",
+            "conexao_recusada",
+            "root",
+            True,
+        ),
+        (
+            "Accepted publickey for joao from 203.0.113.5 port 51234 ssh2: ED25519 SHA256:abc",
+            "login_aceito",
+            "joao",
+            True,
+        ),
+    ],
+)
 def test_entende_as_mensagens_do_sshd(line, kind, user, known):
     event = parse_sshd_message(line)
     assert event["kind"] == kind and event["ip"] == "203.0.113.5"
@@ -35,38 +51,48 @@ def test_conta_quem_o_ssh_ja_esta_barrando():
     """Linhas reais do OpenSSH 10.6: depois das primeiras falhas, só restam as de conexão barrada"""
     lines = ["Failed password for invalid user admin from 45.33.32.156 port 58614 ssh2"] + [
         f"drop connection #0 from [45.33.32.156]:{port} on [10.0.0.5]:22 penalty: failed authentication"
-        for port in range(58626, 58635)]
+        for port in range(58626, 58635)
+    ]
     facts = collect_facts([{**parse_sshd_message(line), "time": n} for n, line in enumerate(lines)])
     assert facts["falhas_de_login"] == 10 and facts["usuarios_distintos"] == 1
     assert assess(facts).score == 70
 
 
-@pytest.mark.parametrize("reason", [
-    "past MaxStartups",  # atinge quem chegar na hora errada, não só o atacante
-    "penalty: connections without attempting authentication",  # um monitor de disponibilidade faz isso
-])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "past MaxStartups",  # atinge quem chegar na hora errada, não só o atacante
+        "penalty: connections without attempting authentication",  # um monitor de disponibilidade faz isso
+    ],
+)
 def test_recusa_que_nao_e_por_login_nao_incrimina(reason):
     assert parse_sshd_message(f"drop connection #1 from [45.33.32.156]:5 on [10.0.0.5]:22 {reason}") is None
 
 
-@pytest.mark.parametrize("line", [
-    "Server listening on 0.0.0.0 port 22.",
-    "Received disconnect from 203.0.113.5 port 51234:11: Bye Bye [preauth]",
-    "Failed password for root from servidor.exemplo port 51234 ssh2",
-    "Failed none for root from 203.0.113.5 port 51234 ssh2",
-    "",
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Server listening on 0.0.0.0 port 22.",
+        "Received disconnect from 203.0.113.5 port 51234:11: Bye Bye [preauth]",
+        "Failed password for root from servidor.exemplo port 51234 ssh2",
+        "Failed none for root from 203.0.113.5 port 51234 ssh2",
+        "",
+    ],
+)
 def test_ignora_o_que_nao_interessa(line):
     assert parse_sshd_message(line) is None
 
 
-@pytest.mark.parametrize("line", [
-    "Failed password for invalid user x from 8.8.8.8 port 1 from 203.0.113.5 port 51234 ssh2",
-    "Failed password for invalid user x from 8.8.8.8 port 1 ssh2 from 203.0.113.5 port 51234 ssh2",
-    "Invalid user x from 8.8.8.8 port 1 from 203.0.113.5 port 51234",
-    "Connection closed by invalid user x 8.8.8.8 port 1: y 203.0.113.5 port 51234 [preauth]",
-    "Connection closed by invalid user x 8.8.8.8 port 1 [preauth] 203.0.113.5 port 51234 [preauth]",
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Failed password for invalid user x from 8.8.8.8 port 1 from 203.0.113.5 port 51234 ssh2",
+        "Failed password for invalid user x from 8.8.8.8 port 1 ssh2 from 203.0.113.5 port 51234 ssh2",
+        "Invalid user x from 8.8.8.8 port 1 from 203.0.113.5 port 51234",
+        "Connection closed by invalid user x 8.8.8.8 port 1: y 203.0.113.5 port 51234 [preauth]",
+        "Connection closed by invalid user x 8.8.8.8 port 1 [preauth] 203.0.113.5 port 51234 [preauth]",
+    ],
+)
 def test_nome_de_usuario_nao_consegue_incriminar_outro_ip(line):
     assert parse_sshd_message(line)["ip"] == "203.0.113.5"
 
@@ -80,8 +106,14 @@ def test_todas_as_cenas_da_demo_passam_pela_leitura_real(monkeypatch):
     received = []
     sensor = DemoSensor(received.append, lambda ip: False, type("Log", (), {"log_activity": lambda *a: None})())
     stop = type("Stop", (), {"wait": lambda self, seconds: False})()
-    scenes = [sensor._typing_mistake, sensor._scan, sensor._brute_force, sensor._normal_login,
-              sensor._user_enumeration, sensor._breached_account]
+    scenes = [
+        sensor._typing_mistake,
+        sensor._scan,
+        sensor._brute_force,
+        sensor._normal_login,
+        sensor._user_enumeration,
+        sensor._breached_account,
+    ]
     for scene in scenes:
         before = len(received)
         sensor._play(scene, stop)
@@ -120,6 +152,7 @@ def run_sensor(sensor):
         stop.set()
         thread.join(10)
         assert not thread.is_alive()
+
     return finish
 
 
@@ -136,6 +169,7 @@ def ssh_sensor(monkeypatch, tmp_path):
 
     def write(*lines, then="import time; time.sleep(60)"):
         script.write_text(f"print({chr(10).join(lines)!r})\n{then}\n", encoding="utf-8")
+
     return sensor, write, received, arrived
 
 
@@ -156,8 +190,17 @@ def test_le_o_log_do_sistema_ate_mandarem_parar(ssh_sensor):
 
 def test_linha_estranha_no_log_nao_interrompe_a_leitura(ssh_sensor):
     sensor, write, received, arrived = ssh_sensor
-    write("", "isto não é JSON", "{}", "[]", journal(None), journal(["a", "b"]), journal([999]), journal({}),
-          journal("Failed password for root from 203.0.113.5 port 51234 ssh2"))
+    write(
+        "",
+        "isto não é JSON",
+        "{}",
+        "[]",
+        journal(None),
+        journal(["a", "b"]),
+        journal([999]),
+        journal({}),
+        journal("Failed password for root from 203.0.113.5 port 51234 ssh2"),
+    )
     finish = run_sensor(sensor)
     assert arrived.acquire(timeout=10)
     finish()
@@ -186,10 +229,16 @@ def decoy():
     finish()
 
 
-@pytest.mark.parametrize("data, protocol", [
-    (b"SSH-2.0-Go\r\n", "ssh"), (b"GET / HTTP/1.1\r\n", "http"), (b"\x16\x03\x01\x02", "tls"),
-    (b"\x00\xff lixo", "outro"), (b"", "nenhum"),
-])
+@pytest.mark.parametrize(
+    "data, protocol",
+    [
+        (b"SSH-2.0-Go\r\n", "ssh"),
+        (b"GET / HTTP/1.1\r\n", "http"),
+        (b"\x16\x03\x01\x02", "tls"),
+        (b"\x00\xff lixo", "outro"),
+        (b"", "nenhum"),
+    ],
+)
 def test_porta_isca_registra_a_visita(decoy, data, protocol):
     port, received, arrived = decoy
     with socket.create_connection(("127.0.0.1", port), timeout=5) as visitor:

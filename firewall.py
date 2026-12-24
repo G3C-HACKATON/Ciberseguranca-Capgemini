@@ -1,4 +1,5 @@
 """Validação de IPs e bloqueio no firewall"""
+
 import ipaddress
 import math
 import shutil
@@ -11,8 +12,7 @@ from pathlib import Path
 # Faixas reservadas para documentação (RFC 5737). Não pertencem a ninguém, por isso a demo as usa.
 DEMO_NETWORKS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]
 LAN_NETWORKS = [
-    ipaddress.ip_network(n)
-    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10")
+    ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10")
 ]
 
 
@@ -168,8 +168,12 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
 
     def restore(self, blocks):
         """Deixa exatamente estes bloqueios: IP → segundos que faltam"""
-        self._run(self.STRUCTURE, f"flush set {self.TABLE} bloqueados4", f"flush set {self.TABLE} bloqueados6",
-                  *(self._element("add", ip, seconds) for ip, seconds in blocks.items()))
+        self._run(
+            self.STRUCTURE,
+            f"flush set {self.TABLE} bloqueados4",
+            f"flush set {self.TABLE} bloqueados6",
+            *(self._element("add", ip, seconds) for ip, seconds in blocks.items()),
+        )
 
     def block(self, ip, seconds):
         # Em kernels antigos, adicionar de novo não renova o prazo. Remover antes funciona em todos
@@ -205,8 +209,9 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
             raise FirewallError("o programa nft não está instalado")
         try:
             with self._lock:
-                result = subprocess.run([program, "-f", "-"], input="\n".join(commands), capture_output=True,
-                                        text=True, timeout=10)
+                result = subprocess.run(
+                    [program, "-f", "-"], input="\n".join(commands), capture_output=True, text=True, timeout=10
+                )
         except (OSError, subprocess.TimeoutExpired) as e:
             raise FirewallError(f"o nft não respondeu ({type(e).__name__})") from e
         if "Operation not permitted" in result.stderr:

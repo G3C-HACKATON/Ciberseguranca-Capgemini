@@ -10,8 +10,9 @@ PUBLIC_IP = "45.33.32.156"
 
 @pytest.fixture
 def intel(clock):
-    config = SimpleNamespace(vt_api_key="chave-falsa", abuse_ipdb_key="chave-falsa", openai_api_key="",
-                             ai_max_per_hour=1)
+    config = SimpleNamespace(
+        vt_api_key="chave-falsa", abuse_ipdb_key="chave-falsa", openai_api_key="", ai_max_per_hour=1
+    )
     return ThreatIntelligence(config, clock)
 
 
@@ -22,6 +23,7 @@ def respond(monkeypatch, status=200, body=None, headers=None):
     def get(url, **kwargs):
         asked.append(url)
         return SimpleNamespace(status_code=status, json=lambda: body, headers=headers or {})
+
     monkeypatch.setattr(requests, "get", get)
     return asked
 
@@ -42,6 +44,7 @@ def test_explica_a_falha(monkeypatch, intel, status, reason):
 def test_sem_internet_nao_quebra(monkeypatch, intel):
     def fail(*args, **kwargs):
         raise requests.ConnectionError("detalhe interno")
+
     monkeypatch.setattr(requests, "get", fail)
     assert intel.check_virustotal(PUBLIC_IP) == {"error": "sem resposta (ConnectionError)"}
 
@@ -52,9 +55,17 @@ def test_nao_consulta_ip_privado_nem_sem_chave(intel):
     assert "chave" in intel.check_virustotal(PUBLIC_IP)["error"]
 
 
-@pytest.mark.parametrize("detections, confidence, level", [
-    (0, 0, "BAIXO"), (0, 100, "ALTO"), (3, 0, "ALTO"), (1, 0, "MÉDIO"), (None, 30, "MÉDIO"), (None, None, "SEM DADOS"),
-])
+@pytest.mark.parametrize(
+    "detections, confidence, level",
+    [
+        (0, 0, "BAIXO"),
+        (0, 100, "ALTO"),
+        (3, 0, "ALTO"),
+        (1, 0, "MÉDIO"),
+        (None, 30, "MÉDIO"),
+        (None, None, "SEM DADOS"),
+    ],
+)
 def test_ip_limpo_e_diferente_de_sem_dados(intel, detections, confidence, level):
     virustotal = {"error": "x"} if detections is None else {"malicious": detections}
     abuseipdb = {"error": "x"} if confidence is None else {"abuse_confidence_score": confidence}
@@ -62,21 +73,29 @@ def test_ip_limpo_e_diferente_de_sem_dados(intel, detections, confidence, level)
 
 
 def test_reputacao_traz_so_o_que_as_fontes_responderam(monkeypatch, intel):
-    answers = {"virustotal": {"data": {"attributes": {"last_analysis_stats": {"malicious": 4}}}},
-               "abuseipdb": {"data": {"abuseConfidenceScore": 90}}}
+    answers = {
+        "virustotal": {"data": {"attributes": {"last_analysis_stats": {"malicious": 4}}}},
+        "abuseipdb": {"data": {"abuseConfidenceScore": 90}},
+    }
 
     def get(url, **kwargs):
         name = "virustotal" if "virustotal" in url else "abuseipdb"
         return SimpleNamespace(status_code=200 if name in answers else 500, json=lambda: answers[name], headers={})
+
     monkeypatch.setattr(requests, "get", get)
     assert intel.reputation(PUBLIC_IP) == {"virustotal_deteccoes": 4, "abuseipdb_confianca": 90}
     del answers["abuseipdb"]
     assert intel.reputation(PUBLIC_IP) == {"virustotal_deteccoes": 4}
 
 
-@pytest.mark.parametrize("status, headers, seconds", [
-    (429, {"Retry-After": "3600"}, 3600), (429, {}, 60), (500, {}, 60),
-])
+@pytest.mark.parametrize(
+    "status, headers, seconds",
+    [
+        (429, {"Retry-After": "3600"}, 3600),
+        (429, {}, 60),
+        (500, {}, 60),
+    ],
+)
 def test_fonte_com_problema_descansa_antes_da_proxima_consulta(monkeypatch, intel, clock, status, headers, seconds):
     asked = respond(monkeypatch, status, headers=headers)
     first = intel.check_abuseipdb(PUBLIC_IP)

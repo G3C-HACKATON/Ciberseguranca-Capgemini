@@ -65,8 +65,9 @@ class SecurityAgent:
 
     def run(self):
         """Funciona sozinho até que peçam para parar"""
-        self.logger.log_activity(f"Agente iniciado no modo {self.config.mode}, com firewall {self.firewall.name}",
-                                 "success")
+        self.logger.log_activity(
+            f"Agente iniciado no modo {self.config.mode}, com firewall {self.firewall.name}", "success"
+        )
         self._workers.submit(self.threat_intel.check_ai)
         try:
             while not self._stopping:
@@ -115,11 +116,19 @@ class SecurityAgent:
 
     def _send_heartbeat(self):
         problem = self.threat_intel.ai_problem
-        self.storage.set_state("agent", {
-            "time": self._clock(), "started": self._started, "pid": os.getpid(), "mode": self.config.mode,
-            "firewall": self.firewall.name, "sensors": {sensor.name: sensor.status for sensor in self.sensors},
-            "ai_model": self.config.ai_model, "ai_problem": problem,
-        })
+        self.storage.set_state(
+            "agent",
+            {
+                "time": self._clock(),
+                "started": self._started,
+                "pid": os.getpid(),
+                "mode": self.config.mode,
+                "firewall": self.firewall.name,
+                "sensors": {sensor.name: sensor.status for sensor in self.sensors},
+                "ai_model": self.config.ai_model,
+                "ai_problem": problem,
+            },
+        )
         if problem != self._ai_problem:
             self._ai_problem = problem
             if problem:
@@ -171,8 +180,11 @@ class SecurityAgent:
     @staticmethod
     def _weigh(facts):
         """O que se compara para saber se a situação piorou: pontos, invasão e volume do ataque"""
-        return (assess(facts).score, facts["login_aceito_apos_falhas"],
-                facts["falhas_de_login"] + facts["contatos_na_porta_isca"])
+        return (
+            assess(facts).score,
+            facts["login_aceito_apos_falhas"],
+            facts["falhas_de_login"] + facts["contatos_na_porta_isca"],
+        )
 
     def _consider(self, ip):
         """Pede uma decisão só quando a situação do IP piorou desde a última"""
@@ -258,19 +270,33 @@ class SecurityAgent:
             outcome = "registrado, sem ação"
 
         self.storage.add_decision(
-            ip=ip, action=decision.action, minutes=decision.minutes, author=decision.author,
-            confidence=decision.confidence, attack_type=decision.attack_type, justification=decision.justification,
-            adjustment=decision.adjustment, outcome=outcome, seconds=decision.seconds,
-            score=assessment.score, reasons=assessment.reasons, facts=facts,
+            ip=ip,
+            action=decision.action,
+            minutes=decision.minutes,
+            author=decision.author,
+            confidence=decision.confidence,
+            attack_type=decision.attack_type,
+            justification=decision.justification,
+            adjustment=decision.adjustment,
+            outcome=outcome,
+            seconds=decision.seconds,
+            score=assessment.score,
+            reasons=assessment.reasons,
+            facts=facts,
         )
         icon = {"registrar": "📝", "monitorar": "👁️", "bloquear": "🛡️"}[decision.action]
-        self.logger.log_activity(f"{icon} {ip}: {outcome}. {decision.attack_type}, decidido por {decision.author}. "
-                                 f"{decision.justification}", "info" if decision.action == "registrar" else "warning")
+        self.logger.log_activity(
+            f"{icon} {ip}: {outcome}. {decision.attack_type}, decidido por {decision.author}. {decision.justification}",
+            "info" if decision.action == "registrar" else "warning",
+        )
 
         is_new = previous is None or self._clock() - previous["time"] > EVIDENCE_WINDOW
         if decision.action != "registrar" and (
-                is_new or ACTIONS.index(decision.action) > ACTIONS.index(previous["action"])
-                or facts["login_aceito_apos_falhas"] and not previous["facts"]["login_aceito_apos_falhas"]):
+            is_new
+            or ACTIONS.index(decision.action) > ACTIONS.index(previous["action"])
+            or facts["login_aceito_apos_falhas"]
+            and not previous["facts"]["login_aceito_apos_falhas"]
+        ):
             self.notifier.notify_threat(ip, decision, outcome)
 
     # Resposta

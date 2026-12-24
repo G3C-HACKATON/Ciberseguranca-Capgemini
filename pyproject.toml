@@ -1,0 +1,5 @@
+# Regras das ferramentas que apontam avisos no editor. Valem para todos que abrirem o projeto
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"

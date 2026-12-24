@@ -1,4 +1,5 @@
 """Sensores: transformam o que acontece na máquina em eventos para o agente"""
+
 import hashlib
 import json
 import os
@@ -22,10 +23,12 @@ _CLOSED = r"(?:Connection closed by|Connection reset by|Disconnected from|Discon
 # ".*" avança até o último endereço, que é o verdadeiro.
 _SSHD_PATTERNS = [
     # (evento, a conta existe na máquina?, formato)
-    ("login_falhou", False,
-     rf"Failed (?:password|keyboard-interactive/pam) for invalid user (?P<user>.*) from {_ADDRESS} ssh2"),
-    ("login_falhou", True,
-     rf"Failed (?:password|keyboard-interactive/pam) for (?P<user>\S+) from {_ADDRESS} ssh2"),
+    (
+        "login_falhou",
+        False,
+        rf"Failed (?:password|keyboard-interactive/pam) for invalid user (?P<user>.*) from {_ADDRESS} ssh2",
+    ),
+    ("login_falhou", True, rf"Failed (?:password|keyboard-interactive/pam) for (?P<user>\S+) from {_ADDRESS} ssh2"),
     ("conexao_recusada", False, rf"Invalid user (?P<user>.*) from {_ADDRESS}"),
     ("conexao_recusada", False, rf"{_CLOSED} invalid user (?P<user>.*) {_ADDRESS}(?:: [^:]*)? \[preauth\]"),
     ("conexao_recusada", True, rf"{_CLOSED} authenticating user (?P<user>\S+) {_ADDRESS}(?:: [^:]*)? \[preauth\]"),
@@ -36,8 +39,10 @@ _SSHD_PATTERNS = [(kind, known, re.compile(pattern)) for kind, known, pattern in
 # Desde a versão 9.8, o OpenSSH recusa por um tempo quem falha demais e só registra esta linha.
 # Sem ela, a parte mais insistente de um ataque passaria despercebida. Punições por outros motivos
 # ficam de fora: também atingem quem só verifica se o servidor está no ar.
-_SSHD_PENALTY = re.compile(r"drop connection #\d+ from \[(?P<ip>[^\]]+)\]:(?P<port>\d+) on \S+ "
-                           r"penalty: (?:failed authentication|attempted authentication by invalid user)")
+_SSHD_PENALTY = re.compile(
+    r"drop connection #\d+ from \[(?P<ip>[^\]]+)\]:(?P<port>\d+) on \S+ "
+    r"penalty: (?:failed authentication|attempted authentication by invalid user)"
+)
 
 
 def _label_user(user, known):
@@ -54,8 +59,12 @@ def _ssh_event(kind, match, user, known):
         ip = normalize_ip(match["ip"])
     except ValueError:
         return None
-    return {"source": "ssh", "ip": ip, "kind": kind,
-            "details": {"user": user, "known": known, "port": int(match["port"])}}
+    return {
+        "source": "ssh",
+        "ip": ip,
+        "kind": kind,
+        "details": {"user": user, "known": known, "port": int(match["port"])},
+    }
 
 
 def parse_sshd_message(message):
@@ -90,8 +99,14 @@ class SSHLogSensor:
 
     name = "log do SSH"
     UNITS = ["sshd.service", "ssh.service", "sshd@*.service", "ssh@*.service"]
-    COMMAND = ["journalctl", "--follow", "--lines=0", "--output=json", "--output-fields=MESSAGE",
-               *(f"--unit={unit}" for unit in UNITS)]
+    COMMAND = [
+        "journalctl",
+        "--follow",
+        "--lines=0",
+        "--output=json",
+        "--output-fields=MESSAGE",
+        *(f"--unit={unit}" for unit in UNITS),
+    ]
 
     def __init__(self, emit):
         self.status = "iniciando"
@@ -100,8 +115,9 @@ class SSHLogSensor:
     def run(self, stop):
         self._check_access()
         # Em sessão própria, um Ctrl+C no terminal não encerra a leitura antes do agente
-        process = subprocess.Popen(self.COMMAND, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
-                                   start_new_session=True)
+        process = subprocess.Popen(
+            self.COMMAND, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, start_new_session=True
+        )
         self.status = "ativo" if self._ssh_is_running() else "SSH desligado nesta máquina, aguardando"
         try:
             pending = b""
@@ -122,15 +138,20 @@ class SSHLogSensor:
     @staticmethod
     def _check_access():
         # Todo sistema tem mensagens do processo 1. Se nada aparece, falta permissão
-        sample = subprocess.run(["journalctl", "--lines=1", "--output=cat", "--quiet", "_PID=1"],
-                                capture_output=True, timeout=30)
+        sample = subprocess.run(
+            ["journalctl", "--lines=1", "--output=cat", "--quiet", "_PID=1"], capture_output=True, timeout=30
+        )
         if not sample.stdout.strip():
             raise RuntimeError("sem permissão para ler o log do sistema (grupo systemd-journal)")
 
     @staticmethod
     def _ssh_is_running():
-        result = subprocess.run(["systemctl", "is-active", "sshd.service", "ssh.service", "sshd.socket", "ssh.socket"],
-                                capture_output=True, text=True, timeout=30)
+        result = subprocess.run(
+            ["systemctl", "is-active", "sshd.service", "ssh.service", "sshd.socket", "ssh.socket"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
         return "active" in result.stdout.split()
 
     def _read_line(self, line):
@@ -169,8 +190,10 @@ class DecoySensor:
     def run(self, stop):
         dual_stack = socket.has_dualstack_ipv6()
         family = socket.AF_INET6 if dual_stack else socket.AF_INET
-        with socket.create_server(("", self._port), family=family, dualstack_ipv6=dual_stack) as server, \
-                ThreadPoolExecutor(self.MAX_VISITORS, thread_name_prefix="isca") as pool:
+        with (
+            socket.create_server(("", self._port), family=family, dualstack_ipv6=dual_stack) as server,
+            ThreadPoolExecutor(self.MAX_VISITORS, thread_name_prefix="isca") as pool,
+        ):
             server.settimeout(1)
             self.status = f"ativo na porta {self._port}"
             while not stop.is_set():
@@ -215,8 +238,14 @@ class DemoSensor:
 
     def run(self, stop):
         self.status = "ativo"
-        scenes = [self._typing_mistake, self._scan, self._brute_force, self._normal_login, self._user_enumeration,
-                  self._breached_account]
+        scenes = [
+            self._typing_mistake,
+            self._scan,
+            self._brute_force,
+            self._normal_login,
+            self._user_enumeration,
+            self._breached_account,
+        ]
         while not stop.is_set():
             for scene in scenes:
                 self._play(scene, stop)
@@ -301,6 +330,7 @@ class NetworkMonitor:
                 sensor.run(self._stop)
             except Exception as e:  # um sensor com defeito não pode derrubar os outros
                 sensor.status = f"falhou: {e}"
-                self.logger.log_activity(f"Sensor {sensor.name} falhou: {e}. Nova tentativa em {self.RETRY_SECONDS}s",
-                                         "error")
+                self.logger.log_activity(
+                    f"Sensor {sensor.name} falhou: {e}. Nova tentativa em {self.RETRY_SECONDS}s", "error"
+                )
                 self._stop.wait(self.RETRY_SECONDS)

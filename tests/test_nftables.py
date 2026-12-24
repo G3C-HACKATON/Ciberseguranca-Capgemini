@@ -34,6 +34,7 @@ def nft(monkeypatch):
         if isinstance(fake.stderr, Exception):
             raise fake.stderr
         return fake
+
     monkeypatch.setattr("shutil.which", lambda name, path: "/usr/sbin/nft")
     monkeypatch.setattr(subprocess, "run", run)
     return fake
@@ -41,20 +42,27 @@ def nft(monkeypatch):
 
 @pytest.mark.parametrize("text", ["45.33.32.156 }; flush ruleset", "45.33.32.156\nflush ruleset", "$(reboot)"])
 def test_nada_alem_de_ip_chega_ao_nft(nft, text):
-    for operation in (lambda: NftFirewall().block(text, 60), lambda: NftFirewall().unblock(text),
-                      lambda: NftFirewall().is_blocked(text), lambda: NftFirewall().restore({text: 60})):
+    for operation in (
+        lambda: NftFirewall().block(text, 60),
+        lambda: NftFirewall().unblock(text),
+        lambda: NftFirewall().is_blocked(text),
+        lambda: NftFirewall().restore({text: 60}),
+    ):
         with pytest.raises(ValueError):
             operation()
     assert nft.scripts == []
 
 
-@pytest.mark.parametrize("returncode, stderr, message", [
-    (1, "netlink: Error: cache initialization failed: Operation not permitted", "permissão de rede"),
-    (1, "/dev/stdin:1:1-58: Error: Set is full\nadd element", "Set is full"),
-    (1, "", "recusou"),
-    (0, subprocess.TimeoutExpired("nft", 10), "não respondeu"),
-    (0, OSError("defeito"), "não respondeu"),
-])
+@pytest.mark.parametrize(
+    "returncode, stderr, message",
+    [
+        (1, "netlink: Error: cache initialization failed: Operation not permitted", "permissão de rede"),
+        (1, "/dev/stdin:1:1-58: Error: Set is full\nadd element", "Set is full"),
+        (1, "", "recusou"),
+        (0, subprocess.TimeoutExpired("nft", 10), "não respondeu"),
+        (0, OSError("defeito"), "não respondeu"),
+    ],
+)
 def test_falha_vira_explicacao(nft, returncode, stderr, message):
     nft.returncode, nft.stderr = returncode, stderr
     with pytest.raises(FirewallError, match=message):

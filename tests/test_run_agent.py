@@ -45,14 +45,20 @@ def test_abre_e_fecha_o_painel_junto(start, tmp_path):
     address, browser = tmp_path / "endereco.txt", tmp_path / "xdg-open"
     browser.write_text(f'#!/bin/sh\necho "$1" > "{address}"\n')
     browser.chmod(0o755)
-    process = start("--painel", STREAMLIT_SERVER_PORT="8597", HOME=str(tmp_path), DISPLAY=":99",
-                    PATH=f"{tmp_path}:{os.environ['PATH']}")
+    process = start(
+        "--painel",
+        STREAMLIT_SERVER_PORT="8597",
+        HOME=str(tmp_path),
+        DISPLAY=":99",
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+    )
 
     def healthy():
         try:
             return urllib.request.urlopen("http://127.0.0.1:8597/_stcore/health", timeout=1).read() == b"ok"
         except OSError:
             return False
+
     assert wait_for(healthy)
     assert wait_for(address.exists) and address.read_text() == "http://localhost:8597\n"
     process.send_signal(signal.SIGTERM)
@@ -88,12 +94,15 @@ def test_testar_chaves_usa_cada_servico_uma_vez(openai, start, tmp_path):
     assert len(openai.requests) == 1
 
 
-@pytest.mark.parametrize("args, mode, message", [
-    ([], "turbo", "MODO deve ser um destes"),
-    # Sem a permissão de rede, é melhor não iniciar do que fingir que protege
-    ([], "proteger", "O firewall não pôde ser usado"),
-    (["--limpar-firewall"], "demo", "O firewall não pôde ser usado"),
-])
+@pytest.mark.parametrize(
+    "args, mode, message",
+    [
+        ([], "turbo", "MODO deve ser um destes"),
+        # Sem a permissão de rede, é melhor não iniciar do que fingir que protege
+        ([], "proteger", "O firewall não pôde ser usado"),
+        (["--limpar-firewall"], "demo", "O firewall não pôde ser usado"),
+    ],
+)
 def test_explica_por_que_nao_pode_iniciar(start, tmp_path, args, mode, message):
     assert start(*args, MODO=mode).wait(20) == 1
     output = (tmp_path / "saida.txt").read_text()
@@ -114,6 +123,7 @@ def test_limpeza_sem_permissao_nao_mexe_no_banco(monkeypatch, tmp_path):
 
     def refuse(self):
         raise FirewallError("falta a permissão de rede (CAP_NET_ADMIN)")
+
     monkeypatch.setattr(run_agent.NftFirewall, "clear", refuse)
     with pytest.raises(FirewallError):
         run_agent.clear_firewall()

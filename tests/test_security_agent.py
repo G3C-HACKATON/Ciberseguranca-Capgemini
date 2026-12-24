@@ -9,6 +9,7 @@ from firewall import FirewallError
 from network_monitor import decoy_event, parse_sshd_message
 from security_agent import describe_minutes
 
+
 def test_forca_bruta_e_bloqueada_sem_ninguem_intervir(agent, storage, attack):
     attack(10)
     assert [d["action"] for d in reversed(storage.recent_decisions())] == ["registrar", "monitorar", "bloquear"]
@@ -69,6 +70,7 @@ def test_monitorado_que_volta_pesa_mais(agent, storage, clock):
 def test_falha_do_firewall_nao_vira_bloqueio(agent, storage, attack, monkeypatch):
     def refuse(ip, seconds):
         raise FirewallError("sem permissão")
+
     monkeypatch.setattr(agent.firewall, "block", refuse)
     attack(10)
     assert not storage.active_blocks()
@@ -140,6 +142,7 @@ def test_bloqueio_que_sumiu_e_nao_volta_deixa_de_constar(agent, storage, attack,
 
     def refuse(ip, seconds):
         raise FirewallError("sem permissão")
+
     monkeypatch.setattr(agent.firewall, "block", refuse)
     attack(5)
     assert not storage.active_blocks() and len(agent.logger.errors()) == 1
@@ -181,9 +184,17 @@ def test_enxurrada_de_varias_threads_decide_uma_vez_por_nivel(storage, clock):
     from notification import NotificationSystem
     from security_agent import SecurityAgent
     from threat_intelligence import ThreatIntelligence
+
     config, logger = Config(), MemoryLogger()
-    agent = SecurityAgent(config, logger, storage, SimulatedFirewall(clock),
-                          NotificationSystem(config, storage, logger), ThreatIntelligence(config), clock=clock)
+    agent = SecurityAgent(
+        config,
+        logger,
+        storage,
+        SimulatedFirewall(clock),
+        NotificationSystem(config, storage, logger),
+        ThreatIntelligence(config),
+        clock=clock,
+    )
     loop = threading.Thread(target=agent.run)
     loop.start()
 

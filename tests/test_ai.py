@@ -1,4 +1,5 @@
 """A IA decide, dentro das travas, e a defesa continua quando ela falha"""
+
 import json
 
 import pytest
@@ -49,12 +50,15 @@ def test_formato_do_pedido(openai, agent, attack):
     assert openai.question()["bloqueio_maximo_em_minutos"] == 60 and openai.question()["pontos_de_evidencia"] == 15
 
 
-@pytest.mark.parametrize("answer, action, minutes", [
-    ({"minutos_de_bloqueio": 999_999}, "bloquear", 7 * 24 * 60),
-    ({"minutos_de_bloqueio": 0}, "bloquear", 5),
-    ({"minutos_de_bloqueio": -5}, "bloquear", 5),
-    ({"acao": "registrar", "minutos_de_bloqueio": 30}, "monitorar", 0),
-])
+@pytest.mark.parametrize(
+    "answer, action, minutes",
+    [
+        ({"minutos_de_bloqueio": 999_999}, "bloquear", 7 * 24 * 60),
+        ({"minutos_de_bloqueio": 0}, "bloquear", 5),
+        ({"minutos_de_bloqueio": -5}, "bloquear", 5),
+        ({"acao": "registrar", "minutos_de_bloqueio": 30}, "monitorar", 0),
+    ],
+)
 def test_a_ia_nao_passa_das_travas(openai, strong_attack, storage, answer, action, minutes):
     openai.answer.update(answer)
     strong_attack()
@@ -74,16 +78,19 @@ def test_a_ia_nao_consegue_bloquear_quem_e_protegido(openai, agent, attack, stor
     assert not storage.active_blocks() and "rede local" in storage.recent_decisions()[0]["adjustment"]
 
 
-@pytest.mark.parametrize("failure, content, reason", [
-    ((401, "invalid_api_key"), None, "chave recusada"),
-    ((403, None), None, "sem acesso ao modelo"),
-    ((404, "model_not_found"), None, "modelo gpt-6-luna não encontrado"),
-    ((429, "rate_limit_exceeded"), None, "limite de uso"),
-    ((429, "insufficient_quota"), None, "sem créditos"),
-    ((500, None), None, "erro HTTP 500"),
-    (None, "não sei", "fora do formato"),
-    (None, '{"acao": "explodir"}', "fora do formato"),
-])
+@pytest.mark.parametrize(
+    "failure, content, reason",
+    [
+        ((401, "invalid_api_key"), None, "chave recusada"),
+        ((403, None), None, "sem acesso ao modelo"),
+        ((404, "model_not_found"), None, "modelo gpt-6-luna não encontrado"),
+        ((429, "rate_limit_exceeded"), None, "limite de uso"),
+        ((429, "insufficient_quota"), None, "sem créditos"),
+        ((500, None), None, "erro HTTP 500"),
+        (None, "não sei", "fora do formato"),
+        (None, '{"acao": "explodir"}', "fora do formato"),
+    ],
+)
 def test_se_a_ia_falha_as_regras_decidem(openai, agent, attack, storage, failure, content, reason):
     openai.failure, openai.content = failure, content
     attack(10)
