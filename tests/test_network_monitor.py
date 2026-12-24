@@ -25,6 +25,8 @@ from network_monitor import (
 from risk import assess, collect_facts
 from traffic import Service, SiteLog, SynFloodMeter
 
+reads_other_programs = pytest.mark.skipif(sys.platform == "win32", reason="só os modos reais, do Linux, leem logs")
+
 
 @pytest.mark.parametrize(
     "line, kind, user, known",
@@ -223,6 +225,7 @@ def journal(message):
     return json.dumps({"MESSAGE": message, "__REALTIME_TIMESTAMP": "1800000000500000"})
 
 
+@reads_other_programs
 def test_le_o_log_do_sistema_ate_mandarem_parar(ssh_sensor):
     sensor, write, received, arrived = ssh_sensor
     line = "Failed password for root from 203.0.113.5 port 51234 ssh2"
@@ -234,6 +237,7 @@ def test_le_o_log_do_sistema_ate_mandarem_parar(ssh_sensor):
     assert sensor.status == "ativo"
 
 
+@reads_other_programs
 def test_linha_estranha_no_log_nao_interrompe_a_leitura(ssh_sensor):
     sensor, write, received, arrived = ssh_sensor
     write(
@@ -253,6 +257,7 @@ def test_linha_estranha_no_log_nao_interrompe_a_leitura(ssh_sensor):
     assert len(received) == 1
 
 
+@reads_other_programs
 def test_leitura_interrompida_vira_erro_para_ser_reiniciada(ssh_sensor):
     sensor, write, *_ = ssh_sensor
     write(then="")
@@ -260,6 +265,7 @@ def test_leitura_interrompida_vira_erro_para_ser_reiniciada(ssh_sensor):
         sensor.run(threading.Event())
 
 
+@reads_other_programs
 def test_falha_na_leitura_nao_deixa_o_leitor_do_log_aberto(ssh_sensor, monkeypatch):
     """O sensor tenta de novo a cada dez segundos: um leitor esquecido por vez se acumularia sem fim"""
     sensor, write, *_ = ssh_sensor
@@ -283,6 +289,7 @@ def nobody(ip):
 INJECTION = '45.33.32.156 - - [23/Dec/2026:10:00:00 -0300] "GET /?id=1+UNION+SELECT+1,2 HTTP/1.1" 200 5 "-" "x"\n'
 
 
+@reads_other_programs
 def test_acompanha_o_log_do_site_mesmo_quando_o_arquivo_e_trocado(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "Popen", REAL_POPEN)
     monkeypatch.setattr(SiteLogSensor, "RECHECK_SECONDS", 0.05)

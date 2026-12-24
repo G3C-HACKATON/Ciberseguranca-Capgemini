@@ -200,6 +200,9 @@ def launch(tmp_path):
 
     yield start
     for process in processes:
+        if sys.platform == "win32":
+            REAL_RUN(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
+            continue
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:

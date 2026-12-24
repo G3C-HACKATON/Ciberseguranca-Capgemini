@@ -1,0 +1,58 @@
+# Confere cada pull request e cada mudança na main. O resultado aparece no próprio GitHub
+name: Testes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  testes:
+    name: Python ${{ matrix.python }} (${{ matrix.sistema }})
+    runs-on: ${{ matrix.sistema }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        sistema: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.15"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Permitir as redes isoladas em que o firewall é testado
+        if: runner.os == 'Linux'
+        # A última linha falha se faltar algo. Sem ela, os testes seriam pulados em silêncio
+        run: |
+          sudo apt-get install --yes nftables
+          sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --net --map-current-user --keep-caps nft list ruleset
+      - run: python -m pytest -rs
+
+  avisos:
+    name: Estilo e tipos
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      # Versões fixas: uma nova traz regras novas, que devem ser adotadas de propósito
+      - run: pip install -r requirements-dev.txt ruff==0.17.8 basedpyright==1.40.2
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: basedpyright
