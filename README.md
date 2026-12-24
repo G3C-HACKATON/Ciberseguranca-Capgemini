@@ -14,6 +14,7 @@ Um agente que defende um servidor Linux sozinho. Ele percebe ataques de negaçã
 | TCP flood | conta as conexões de cada IP e, quando a fila de um serviço enche, acha quem ocupa lugar sem pedir nada |
 | Slowloris | acha quem manda o pedido em conta-gotas, para prender o serviço sem nunca terminar |
 | HTTP flood | conta as requisições de cada IP no log do site |
+| SYN flood | vê transbordar a fila de pedidos de conexão do Linux, que é quem o contém, e avisa |
 | DDoS | nota que vários IPs fazem isso ao mesmo tempo |
 | Injeção de SQL | procura comandos de SQL nos endereços pedidos ao site |
 | Força bruta e senha descoberta | acompanha as tentativas de login no log do SSH |
@@ -192,7 +193,7 @@ Parar o agente não solta os IPs já bloqueados: eles saem no fim do prazo ou co
 ## Limites
 
 - **Não segura um ataque que enche a conexão com a internet** (DDoS volumétrico). Nenhum programa no próprio servidor segura, porque o tráfego já ocupou o caminho quando chega. Isso se resolve antes, no provedor ou em uma CDN. O agente cuida dos ataques que esgotam o servidor.
-- Só pune quem completa a conexão. Antes disso, o endereço de origem pode ser falsificado, e o agente acabaria bloqueando inocentes. De pedidos incompletos em massa (SYN flood) cuida o próprio Linux, com SYN cookies, ligados por padrão.
+- Só pune quem completa a conexão. Antes disso, o endereço de origem pode ser falsificado, e o agente acabaria bloqueando inocentes. Por isso, num SYN flood, feito de pedidos que nunca se completam, ele avisa e não bloqueia: quem mantém o serviço no ar é o próprio Linux, com SYN cookies, ligados por padrão. Se estiverem desligados, o aviso diz como ligá-los.
 - O Slowloris demora mais para ser percebido: de 10 a 20 segundos no Apache e cerca de um minuto no nginx, que cai para 20 segundos com `client_header_timeout 20s;` na configuração dele.
 - Muitos robôs que fazem poucos pedidos cada um, como um visitante comum, se parecem com um pico de visitas e podem passar. Também passa quem pede direito e recebe a resposta aos poucos.
 - A injeção de SQL é reconhecida pelo endereço da página. O que vai no corpo de um formulário não aparece no log. O agente não substitui um site bem programado.
@@ -211,7 +212,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Os testes não acessam a internet nem alteram o firewall da máquina. O bloqueio real é testado dentro de uma rede isolada, criada só para isso. Lá, um DDoS de verdade tira um pequeno site do ar, e o agente precisa trazê-lo de volta com o ataque ainda em curso. Já em um pico de visitas, que também lota o site, ele não pode acusar ninguém, nem quem está só lendo a página.
+Os testes não acessam a internet nem alteram o firewall da máquina. O bloqueio real é testado dentro de uma rede isolada, criada só para isso. Lá, um DDoS de verdade tira um pequeno site do ar, e o agente precisa trazê-lo de volta com o ataque ainda em curso. Já em um pico de visitas, que também lota o site, ele não pode acusar ninguém, nem quem está só lendo a página. E, num SYN flood, precisa avisar sem bloquear.
 
 O `pyproject.toml` traz as regras de estilo e de tipos. No VS Code ou no VSCodium, com as extensões Ruff e Pylance ou BasedPyright, não deve aparecer nenhum aviso.
 

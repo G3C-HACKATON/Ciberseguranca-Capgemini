@@ -99,6 +99,10 @@ class Storage:
     def events_since(self, since: float) -> list[dict[str, Any]]:
         return self._rows("SELECT time, kind FROM events WHERE time >= ? ORDER BY time", since)
 
+    def latest_event(self, kind: str, since: float) -> dict[str, Any] | None:
+        found = self._rows("SELECT * FROM events WHERE time >= ? AND kind = ? ORDER BY time DESC LIMIT 1", since, kind)
+        return found[0] if found else None
+
     # Decisões
 
     def add_decision(self, **values: object) -> None:

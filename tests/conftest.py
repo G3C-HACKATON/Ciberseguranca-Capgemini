@@ -52,8 +52,8 @@ class Clock:
 class ImmediateWorkers:
     """Decide na hora, na mesma thread, para o teste ser previsível"""
 
-    def submit(self, function, *args):
-        function(*args)
+    def submit(self, function, *args, **options):
+        function(*args, **options)
 
     def shutdown(self, **kwargs):
         pass
