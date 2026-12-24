@@ -7,7 +7,7 @@ from streamlit.testing.v1 import AppTest
 
 from config import Config
 from conftest import ImmediateWorkers, MemoryLogger
-from firewall import SimulatedFirewall
+from firewall import FirewallError, SimulatedFirewall
 from front import plain
 from network_monitor import parse_sshd_message
 from notification import NotificationSystem
@@ -60,6 +60,20 @@ def test_mostra_o_que_o_agente_decidiu(panel, live_agent):
     # Três decisões sobre o mesmo atacante aparecem como um cartão com a trajetória
     assert texts(panel.markdown).count(ATTACKER) == 1
     assert "antes: registrado → em observação" in texts(panel.caption).replace("\\", "")
+
+
+def test_a_trajetoria_nao_chama_de_bloqueado_o_que_falhou(panel, live_agent, monkeypatch):
+    def refuse(ip, seconds):
+        raise FirewallError("sem permissão")
+    live_agent.unblock_ip(ATTACKER)
+    monkeypatch.setattr(live_agent.firewall, "block", refuse)
+    for port in range(100, 120):
+        live_agent.submit({**parse_sshd_message(f"Failed password for root from {ATTACKER} port {port} ssh2"),
+                           "time": time.time()})
+        live_agent.step()
+    panel.run()
+    caption = texts(panel.caption).replace("\\", "")
+    assert "antes: bloqueado → registrado → em observação → falha ao bloquear" in caption
 
 
 def test_mostra_quem_decide(panel, openai, live_agent):

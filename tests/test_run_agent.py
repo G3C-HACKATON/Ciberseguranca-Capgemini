@@ -1,3 +1,4 @@
+import os
 import signal
 import socket
 import sys
@@ -39,8 +40,13 @@ def test_vive_sozinho_e_encerra_limpo(start, tmp_path):
     storage.close()
 
 
-def test_abre_e_fecha_o_painel_junto(start):
-    process = start("--painel", STREAMLIT_SERVER_PORT="8597", STREAMLIT_SERVER_HEADLESS="true")
+def test_abre_e_fecha_o_painel_junto(start, tmp_path):
+    """Como na primeira vez de quem nunca usou o Streamlit, que costuma parar para pedir um e-mail"""
+    address, browser = tmp_path / "endereco.txt", tmp_path / "xdg-open"
+    browser.write_text(f'#!/bin/sh\necho "$1" > "{address}"\n')
+    browser.chmod(0o755)
+    process = start("--painel", STREAMLIT_SERVER_PORT="8597", HOME=str(tmp_path), DISPLAY=":99",
+                    PATH=f"{tmp_path}:{os.environ['PATH']}")
 
     def healthy():
         try:
@@ -48,6 +54,7 @@ def test_abre_e_fecha_o_painel_junto(start):
         except OSError:
             return False
     assert wait_for(healthy)
+    assert wait_for(address.exists) and address.read_text() == "http://localhost:8597\n"
     process.send_signal(signal.SIGTERM)
     assert process.wait(10) == 0
     assert wait_for(lambda: not healthy(), 5)

@@ -88,6 +88,8 @@ class ThreatIntelligence:
     @property
     def ai_problem(self):
         """Por que a IA não está decidindo agora, ou None se ela estiver pronta"""
+        if not self.config.ai_max_per_hour:
+            return "desligada no .env"
         if not self.config.openai_api_key:
             return "chave não configurada no .env"
         if not self._ai_quota.available():
@@ -103,7 +105,7 @@ class ThreatIntelligence:
 
     def check_ai(self):
         """Confere a chave e o modelo sem custo, para o painel não prometer uma IA que não responde"""
-        if self.config.openai_api_key:
+        if self.config.openai_api_key and self.config.ai_max_per_hour:
             try:
                 self._call_ai(self._look_up_model)
             except AIUnavailable:

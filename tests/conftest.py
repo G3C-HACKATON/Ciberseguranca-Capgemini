@@ -157,7 +157,7 @@ def launch(tmp_path):
     def start(*command, **variables):
         # Chaves vazias têm prioridade sobre o .env, então o processo não usa as reais
         environment = {**dict.fromkeys(ENV_NAMES, ""), **os.environ, "PASTA_DADOS": str(tmp_path), **variables}
-        process = REAL_POPEN(command, cwd=PROJECT, env=environment, start_new_session=True,
+        process = REAL_POPEN(command, cwd=PROJECT, env=environment, start_new_session=True, stdin=subprocess.DEVNULL,
                              stdout=(tmp_path / "saida.txt").open("w"), stderr=subprocess.STDOUT)
         processes.append(process)
         return process

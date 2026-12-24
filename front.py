@@ -24,7 +24,6 @@ MODES = {
 # O \ufe0f pede o emoji colorido: a fonte do Streamlit tem um desenho próprio, minúsculo, para estes dois
 ROBOT, LOCK = "🤖\ufe0f", "🔒\ufe0f"
 ICONS = {"registrar": "📝", "monitorar": "👁️", "bloquear": "🛡️"}
-PAST = {"registrar": "registrado", "monitorar": "em observação", "bloquear": "bloqueado"}
 AUTHORS = {"ia": f"{ROBOT} IA", "regras": "⚙️ Regras", "manual": "👤 Manual"}
 
 # Séries do gráfico: nome, tipos de evento e cor nos temas claro e escuro (distinguíveis por daltônicos)
@@ -115,7 +114,9 @@ class SecurityUI:
 
     def _render_decision(self, decision):
         """Um cartão por IP: a decisão atual, o porquê e como ela evoluiu"""
-        earlier = [PAST[item["action"]] for item in reversed(self.storage.recent_decisions(5, decision["ip"]))
+        # Do resultado "bloqueado por 1h" ou "falha ao bloquear: motivo" fica só o começo
+        earlier = [re.split(" por |[,:]", item["outcome"])[0]
+                   for item in reversed(self.storage.recent_decisions(5, decision["ip"]))
                    if decision["time"] - EVIDENCE_WINDOW < item["time"] and item["id"] < decision["id"]]
         with st.container(border=True, gap="xsmall"):
             with st.container(horizontal=True, horizontal_alignment="distribute"):

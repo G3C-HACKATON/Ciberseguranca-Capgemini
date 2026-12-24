@@ -27,9 +27,10 @@ def test_fora_do_linux_so_existe_a_demonstracao(monkeypatch):
         Config()
 
 
-def test_cada_modo_tem_o_proprio_banco(monkeypatch):
+def test_cada_modo_tem_o_proprio_banco_e_o_proprio_log(monkeypatch):
     monkeypatch.setattr("platform.system", lambda: "Linux")
     assert len({Config(mode).database for mode in MODES}) == len(MODES)
+    assert len({Config(mode).log_file for mode in MODES}) == len(MODES)
 
 
 def test_le_a_lista_de_protegidos(monkeypatch):

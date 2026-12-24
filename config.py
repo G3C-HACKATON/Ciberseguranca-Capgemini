@@ -71,9 +71,9 @@ class Config:
                 raise ConfigError(f"IPS_PROTEGIDOS tem um valor inválido: '{item}'.") from None
 
         folder = Path(os.getenv("PASTA_DADOS") or PROJECT_DIR)
-        # Um banco por modo: bloqueio encenado ou simulado nunca se confunde com um real
+        # Um banco e um log por modo: bloqueio encenado ou simulado nunca se confunde com um real
         self.database = folder / "dados" / f"{self.mode}.db"
-        self.log_file = folder / "logs" / "agente.log"
+        self.log_file = folder / "logs" / f"{self.mode}.log"
 
     @staticmethod
     def _number(name, default, maximum):
