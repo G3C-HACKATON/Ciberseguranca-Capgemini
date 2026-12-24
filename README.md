@@ -116,6 +116,14 @@ O comando usa cada serviço uma vez, de verdade: faz uma consulta à IA e envia 
 
 Cada decisão da IA é uma consulta paga, e a demonstração faz centenas por hora enquanto estiver ligada. `IA_MAX_POR_HORA` limita o gasto.
 
+### Medir os acertos da IA
+
+```bash
+python run_agent.py --avaliar-ia
+```
+
+O comando apresenta os mesmos casos à IA e às regras de reserva. Em cada um, a resposta certa é conhecida: há ataques, que devem ser bloqueados, e situações inocentes que se parecem com um, como um escritório inteiro atrás do mesmo IP. No fim, mostra quantos cada uma acertou, onde errou e o motivo que a IA deu. Serve para conferir se a IA decide melhor do que as regras, comparar modelos e ajustar as instruções. São algumas dezenas de consultas pagas. Sem a chave, só as regras são medidas.
+
 ## Proteção real
 
 Nos modos reais, para ler o log do SSH, seu usuário precisa estar no grupo `systemd-journal`, `wheel` ou `adm`.
@@ -227,6 +235,7 @@ O `pyproject.toml` traz as regras de estilo e de tipos. No VS Code ou no VSCodiu
 ├── traffic.py               # Reconhece enxurradas e injeção de SQL no tráfego
 ├── risk.py                  # Fatos, pontuação, regras de reserva e travas
 ├── threat_intelligence.py   # IA e reputação de IPs
+├── evaluation.py            # Mede os acertos da IA e das regras em casos de resposta conhecida
 ├── firewall.py              # Bloqueio no nftables, simulação e IPs protegidos
 ├── notification.py          # Alertas no Telegram e no Discord
 ├── storage.py               # Banco de dados SQLite
