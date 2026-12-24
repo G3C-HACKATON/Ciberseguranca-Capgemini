@@ -64,6 +64,16 @@ while True:
                 break
     time.sleep(0.05)
 """
+KNOCK = """
+import socket, sys, time
+while True:
+    for source in sys.argv[3:]:
+        with socket.socket() as connection:
+            connection.bind((source, 0))
+            connection.setblocking(False)
+            connection.connect_ex((sys.argv[1], int(sys.argv[2])))
+    time.sleep(0.005)
+"""
 
 
 class Street:
@@ -115,6 +125,16 @@ class Street:
         Sem pedido algum, é um TCP flood. Com um pedido sem fim, é um Slowloris: manda mais um pedaço a cada segundo.
         """
         return self._start(OCCUPY, HOME6 if ":" in sources[0] else HOME, str(connections), request, *sources)
+
+    def knock(self, sources):
+        """Pede conexões sem parar e ignora as respostas da casa: nenhuma se completa, como em um SYN flood"""
+        rules = f"""
+            add table ip rua
+            add chain ip rua chegada {{ type filter hook input priority 0; }}
+            add rule ip rua chegada ip daddr {{ {", ".join(sources)} }} tcp flags & (syn | ack) == (syn | ack) drop
+        """
+        subprocess.run([*self._enter, "nft", "-f", "-"], input=rules, text=True, check=True)
+        return self._start(KNOCK, HOME, *sources)
 
     def close(self):
         self._process.kill()
@@ -294,10 +314,42 @@ def check_peak(street):
     assert agent.wait(10) == 0
 
 
+def check_syn_flood(street):
+    """Num SYN flood ninguém completa a conexão, e a origem pode ser falsa. O agente avisa e não bloqueia ninguém.
+
+    Quem mantém o site no ar é o Linux. Com a proteção dele desligada, o site cai, e o aviso diz como ligá-la.
+    """
+    open_small_site(queue=128)
+    agent, storage = start_agent()
+    assert street.browse(NEIGHBOR)
+    attack = street.knock(BOTS)
+    wait_for(storage.recent_alerts)
+    assert "está contendo" in storage.recent_alerts()[0]["message"]
+    assert street.browse(NEIGHBOR), "o Linux deveria manter o site no ar"
+
+    Path("/proc/sys/net/ipv4/tcp_syncookies").write_text("0")  # vale só para esta rede isolada
+    wait_for(lambda: len(storage.recent_alerts()) == 2)
+    assert "tcp_syncookies=1" in storage.recent_alerts()[0]["message"]
+    assert not street.browse(NEIGHBOR), "sem a proteção, o site deveria ter caído"
+    assert attack.poll() is None and not storage.recent_decisions()
+    attack.kill()
+    agent.terminate()
+    assert agent.wait(10) == 0
+
+
+SCENARIOS = {
+    "firewall": check_firewall,
+    "agent": check_agent,
+    "flood": check_flood,
+    "peak": check_peak,
+    "syn_flood": check_syn_flood,
+}
+
 if __name__ == "__main__":
+    # Os cenários apagam regras do firewall e desligam proteções. Uma rede recém-isolada só tem a interface "lo"
+    assert [name for _, name in socket.if_nameindex()] == ["lo"], "só em rede isolada: use o test_nftables.py"
     simulated_internet = Street()
     try:
-        scenarios = {"firewall": check_firewall, "agent": check_agent, "flood": check_flood, "peak": check_peak}
-        scenarios[sys.argv[1]](simulated_internet)
+        SCENARIOS[sys.argv[1]](simulated_internet)
     finally:
         simulated_internet.close()

@@ -82,6 +82,21 @@ def test_pontos_por_enxurrada(measure, amount, ips, score):
     assert decision.action == ("bloquear" if score >= HIGH_SCORE else "monitorar")
 
 
+@pytest.mark.parametrize(
+    "events, calm, during_ddos",
+    [
+        ([login(port=n) for n in range(5)], 40, 60),
+        ([injection("união de consultas")], 40, 60),
+        ([decoy()], 40, 60),
+        ([login(port=n) for n in range(2)], 0, 0),  # errar a senha nessa hora continua sendo só um erro
+        ([flood("conexoes", 60)], 40, 40),
+    ],
+)
+def test_ddos_pode_ser_a_distracao_para_uma_invasao(events, calm, during_ddos):
+    assert assess(collect_facts(events)).score == calm
+    assert assess(collect_facts(events, during_ddos=True)).score == during_ddos
+
+
 def test_vale_o_pico_da_enxurrada_e_nao_a_soma():
     facts = collect_facts(
         [flood(amount=60), flood(amount=200, ips=12), flood("requisicoes", 40), flood("sem_pedido", 9)]
@@ -111,6 +126,8 @@ def test_ataque_misto_leva_o_nome_do_mais_grave():
     assert decide([*failures, flood(), injection("x")]).attack_type == "injeção de SQL"
     breached = [*failures, login("login_aceito", time=9), flood(), injection("x")]
     assert decide(breached).attack_type == "conta comprometida"
+    typo = [*failures[:3], login("login_aceito", time=9)]
+    assert decide([*typo, decoy()]).attack_type == "varredura"
 
 
 def test_reputacao_sozinha_nunca_chega_ao_nivel_medio():

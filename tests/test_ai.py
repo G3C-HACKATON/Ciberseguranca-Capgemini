@@ -1,6 +1,7 @@
 """A IA decide, dentro das travas, e a defesa continua quando ela falha"""
 
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -110,7 +111,8 @@ def test_ia_lenta_ou_fora_do_ar_nao_segura_a_defesa(openai, agent, attack, stora
     assert "demorou demais" in agent.threat_intel.ai_problem
     openai.close()
     attack(2)
-    assert "sem conexão" in agent.threat_intel.ai_problem
+    # O Windows insiste por dois segundos antes de dizer que ninguém atende, e o prazo acaba antes disso
+    assert ("demorou demais" if sys.platform == "win32" else "sem conexão") in agent.threat_intel.ai_problem
     assert [decision["author"] for decision in storage.recent_decisions()] == ["regras", "regras"]
 
 

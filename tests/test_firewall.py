@@ -81,6 +81,11 @@ def test_liberar_a_rede_local_ainda_protege_o_roteador(infrastructure):
     assert protected.reason("127.0.0.1")
 
 
+def test_reconhece_a_propria_maquina_em_qualquer_sistema(monkeypatch):
+    monkeypatch.setattr(firewall, "read_lines", lambda path: [])  # como no Windows, que não tem o /proc
+    assert ProtectedIPs().reason("127.0.0.1") == ProtectedIPs().reason("::1") == "é desta própria máquina"
+
+
 def test_so_a_demo_pode_bloquear_ips_de_documentacao(infrastructure):
     assert ProtectedIPs(demo=True).reason("203.0.113.7") is None
     assert ProtectedIPs(demo=True).reason("192.168.0.77")

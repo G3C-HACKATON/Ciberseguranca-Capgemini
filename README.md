@@ -14,6 +14,7 @@ Um agente que defende um servidor Linux sozinho. Ele percebe ataques de negaçã
 | TCP flood | conta as conexões de cada IP e, quando a fila de um serviço enche, acha quem ocupa lugar sem pedir nada |
 | Slowloris | acha quem manda o pedido em conta-gotas, para prender o serviço sem nunca terminar |
 | HTTP flood | conta as requisições de cada IP no log do site |
+| SYN flood | vê transbordar a fila de pedidos de conexão do Linux, que é quem o contém, e avisa |
 | DDoS | nota que vários IPs fazem isso ao mesmo tempo |
 | Injeção de SQL | procura comandos de SQL nos endereços pedidos ao site |
 | Força bruta e senha descoberta | acompanha as tentativas de login no log do SSH |
@@ -47,7 +48,7 @@ sensores → fatos → IA decide → travas → ação → painel e alertas
 
 1. **Sensores.** O agente mede as conexões abertas, lê os logs do site e do SSH e mantém a porta-isca, na 2222, que ninguém legítimo tem motivo para procurar.
 2. **Fatos.** O que cada IP fez nos últimos 10 minutos vira números: quantas conexões, requisições e falhas de login, em que ritmo, com quantos outros IPs, com que reputação.
-3. **Decisão.** A IA recebe os números e escolhe: **registrar** o que parece inofensivo, **observar** o que é suspeito ou **bloquear** o que é claramente um ataque. Se a situação do IP piora, ela decide de novo. Num ataque de muitos IPs, ela julga um deles, e a decisão vale para todos os que têm a mesma evidência.
+3. **Decisão.** A IA recebe os números e escolhe: **registrar** o que parece inofensivo, **observar** o que é suspeito ou **bloquear** o que é claramente um ataque. Se a situação do IP piora, ela decide de novo. Num ataque de muitos IPs, ela julga um deles, e a decisão vale para todos os que têm a mesma evidência. Como um DDoS pode ser só a distração, quem tenta invadir enquanto ele acontece é tratado com mais rigor.
 4. **Travas.** Limites fixos valem para qualquer decisão, venha da IA ou das regras.
 
 O `MODO`, no `.env`, define o que é real:
@@ -81,6 +82,7 @@ Assumem quando a IA está sem chave, falha, demora mais de 10 segundos ou atinge
 | 3, 5 ou 10 falhas de login | 15, 40 ou 70 |
 | 1 ou 3 contatos com a porta-isca | 40 ou 70 |
 | 3 usuários inexistentes tentados | +20 |
+| Tentar entrar, injetar SQL ou tocar na porta-isca durante um DDoS de outros IPs | +20 |
 | Já estava em observação por um incidente anterior | +20 |
 | Confiança de abuso a partir de 75% no AbuseIPDB | +20 |
 | 3 detecções no VirusTotal | +10 |
@@ -113,6 +115,14 @@ python run_agent.py --testar-chaves
 O comando usa cada serviço uma vez, de verdade: faz uma consulta à IA e envia uma mensagem de teste aos canais de alerta.
 
 Cada decisão da IA é uma consulta paga, e a demonstração faz centenas por hora enquanto estiver ligada. `IA_MAX_POR_HORA` limita o gasto.
+
+### Medir os acertos da IA
+
+```bash
+python run_agent.py --avaliar-ia
+```
+
+O comando apresenta os mesmos casos à IA e às regras de reserva. Em cada um, a resposta certa é conhecida: há ataques, que devem ser bloqueados, e situações inocentes que se parecem com um, como um escritório inteiro atrás do mesmo IP. No fim, mostra quantos cada uma acertou, onde errou e o motivo que a IA deu. Serve para conferir se a IA decide melhor do que as regras, comparar modelos e ajustar as instruções. São algumas dezenas de consultas pagas. Sem a chave, só as regras são medidas.
 
 ## Proteção real
 
@@ -192,7 +202,7 @@ Parar o agente não solta os IPs já bloqueados: eles saem no fim do prazo ou co
 ## Limites
 
 - **Não segura um ataque que enche a conexão com a internet** (DDoS volumétrico). Nenhum programa no próprio servidor segura, porque o tráfego já ocupou o caminho quando chega. Isso se resolve antes, no provedor ou em uma CDN. O agente cuida dos ataques que esgotam o servidor.
-- Só pune quem completa a conexão. Antes disso, o endereço de origem pode ser falsificado, e o agente acabaria bloqueando inocentes. De pedidos incompletos em massa (SYN flood) cuida o próprio Linux, com SYN cookies, ligados por padrão.
+- Só pune quem completa a conexão. Antes disso, o endereço de origem pode ser falsificado, e o agente acabaria bloqueando inocentes. Por isso, num SYN flood, feito de pedidos que nunca se completam, ele avisa e não bloqueia: quem mantém o serviço no ar é o próprio Linux, com SYN cookies, ligados por padrão. Se estiverem desligados, o aviso diz como ligá-los.
 - O Slowloris demora mais para ser percebido: de 10 a 20 segundos no Apache e cerca de um minuto no nginx, que cai para 20 segundos com `client_header_timeout 20s;` na configuração dele.
 - Muitos robôs que fazem poucos pedidos cada um, como um visitante comum, se parecem com um pico de visitas e podem passar. Também passa quem pede direito e recebe a resposta aos poucos.
 - A injeção de SQL é reconhecida pelo endereço da página. O que vai no corpo de um formulário não aparece no log. O agente não substitui um site bem programado.
@@ -211,9 +221,11 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Os testes não acessam a internet nem alteram o firewall da máquina. O bloqueio real é testado dentro de uma rede isolada, criada só para isso. Lá, um DDoS de verdade tira um pequeno site do ar, e o agente precisa trazê-lo de volta com o ataque ainda em curso. Já em um pico de visitas, que também lota o site, ele não pode acusar ninguém, nem quem está só lendo a página.
+Os testes não acessam a internet nem alteram o firewall da máquina. O bloqueio real é testado dentro de uma rede isolada, criada só para isso. Lá, um DDoS de verdade tira um pequeno site do ar, e o agente precisa trazê-lo de volta com o ataque ainda em curso. Já em um pico de visitas, que também lota o site, ele não pode acusar ninguém, nem quem está só lendo a página. E, num SYN flood, precisa avisar sem bloquear.
 
 O `pyproject.toml` traz as regras de estilo e de tipos. No VS Code ou no VSCodium, com as extensões Ruff e Pylance ou BasedPyright, não deve aparecer nenhum aviso.
+
+O GitHub roda tudo isso sozinho a cada pull request, no Linux e no Windows.
 
 ## Estrutura do projeto
 
@@ -225,6 +237,7 @@ O `pyproject.toml` traz as regras de estilo e de tipos. No VS Code ou no VSCodiu
 ├── traffic.py               # Reconhece enxurradas e injeção de SQL no tráfego
 ├── risk.py                  # Fatos, pontuação, regras de reserva e travas
 ├── threat_intelligence.py   # IA e reputação de IPs
+├── evaluation.py            # Mede os acertos da IA e das regras em casos de resposta conhecida
 ├── firewall.py              # Bloqueio no nftables, simulação e IPs protegidos
 ├── notification.py          # Alertas no Telegram e no Discord
 ├── storage.py               # Banco de dados SQLite
@@ -233,6 +246,7 @@ O `pyproject.toml` traz as regras de estilo e de tipos. No VS Code ou no VSCodiu
 ├── logger.py, quota.py      # Log em arquivo e limite de uso
 ├── deploy/                  # Serviço do systemd
 ├── tests/
+├── .github/                 # Testes automáticos no GitHub
 ├── dados/                   # Criada ao rodar: um banco por modo, com 30 dias de histórico
 └── logs/                    # Criada ao rodar: um arquivo por modo
 ```

@@ -23,7 +23,9 @@ from network_monitor import (
     parse_sshd_message,
 )
 from risk import assess, collect_facts
-from traffic import SiteLog
+from traffic import Service, SiteLog, SynFloodMeter
+
+reads_other_programs = pytest.mark.skipif(sys.platform == "win32", reason="só os modos reais, do Linux, leem logs")
 
 
 @pytest.mark.parametrize(
@@ -120,9 +122,11 @@ def test_todas_as_cenas_da_demo_passam_pela_leitura_real(clock, monkeypatch):
     sensor = DemoSensor(received.append, lambda ip: False, type("Log", (), {"log_activity": lambda *a: None})())
     stop = type("Stop", (), {"wait": lambda self, seconds: clock.advance(seconds)})()
     monkeypatch.setattr(network_monitor, "SiteLog", lambda: SiteLog(clock))
+    monkeypatch.setattr(network_monitor, "SynFloodMeter", lambda: SynFloodMeter(clock))
     scenes = [
         sensor._distributed_flood,
         sensor._sql_injection,
+        sensor._syn_flood,
         sensor._request_flood,
         sensor._typing_mistake,
         sensor._scan,
@@ -135,7 +139,7 @@ def test_todas_as_cenas_da_demo_passam_pela_leitura_real(clock, monkeypatch):
         before = len(received)
         sensor._play(scene, stop)
         assert len(received) > before, scene.__doc__
-    kinds = {"login_falhou", "login_aceito", "porta_isca", "enxurrada", "injecao_sql"}
+    kinds = {"login_falhou", "login_aceito", "porta_isca", "enxurrada", "injecao_sql", "syn_flood"}
     assert {event["kind"] for event in received} == kinds
 
 
@@ -221,6 +225,7 @@ def journal(message):
     return json.dumps({"MESSAGE": message, "__REALTIME_TIMESTAMP": "1800000000500000"})
 
 
+@reads_other_programs
 def test_le_o_log_do_sistema_ate_mandarem_parar(ssh_sensor):
     sensor, write, received, arrived = ssh_sensor
     line = "Failed password for root from 203.0.113.5 port 51234 ssh2"
@@ -232,6 +237,7 @@ def test_le_o_log_do_sistema_ate_mandarem_parar(ssh_sensor):
     assert sensor.status == "ativo"
 
 
+@reads_other_programs
 def test_linha_estranha_no_log_nao_interrompe_a_leitura(ssh_sensor):
     sensor, write, received, arrived = ssh_sensor
     write(
@@ -251,6 +257,7 @@ def test_linha_estranha_no_log_nao_interrompe_a_leitura(ssh_sensor):
     assert len(received) == 1
 
 
+@reads_other_programs
 def test_leitura_interrompida_vira_erro_para_ser_reiniciada(ssh_sensor):
     sensor, write, *_ = ssh_sensor
     write(then="")
@@ -258,6 +265,7 @@ def test_leitura_interrompida_vira_erro_para_ser_reiniciada(ssh_sensor):
         sensor.run(threading.Event())
 
 
+@reads_other_programs
 def test_falha_na_leitura_nao_deixa_o_leitor_do_log_aberto(ssh_sensor, monkeypatch):
     """O sensor tenta de novo a cada dez segundos: um leitor esquecido por vez se acumularia sem fim"""
     sensor, write, *_ = ssh_sensor
@@ -281,6 +289,7 @@ def nobody(ip):
 INJECTION = '45.33.32.156 - - [23/Dec/2026:10:00:00 -0300] "GET /?id=1+UNION+SELECT+1,2 HTTP/1.1" 200 5 "-" "x"\n'
 
 
+@reads_other_programs
 def test_acompanha_o_log_do_site_mesmo_quando_o_arquivo_e_trocado(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "Popen", REAL_POPEN)
     monkeypatch.setattr(SiteLogSensor, "RECHECK_SECONDS", 0.05)
@@ -363,6 +372,19 @@ def test_avisa_se_nao_consegue_perceber_um_ddos(monkeypatch, program, status):
     sensor = ConnectionSensor(print, nobody)
     sensor.run(stop)
     assert sensor.status == status
+
+
+@pytest.mark.parametrize("waiting, kinds", [(0, ["syn_flood"]), (200, [])])
+def test_syn_flood_nao_se_confunde_com_um_servico_lotado(monkeypatch, clock, waiting, kinds):
+    """Com o serviço lotado, a fila dos pedidos incompletos também pode encher"""
+    received, stop, counters = [], threading.Event(), [(9000, 0), (0, 0)]
+    monkeypatch.setattr(stop, "wait", lambda seconds: clock.advance(1) or counters or stop.set())
+    monkeypatch.setattr(network_monitor, "read_services", lambda: {80: Service(waiting=waiting)})
+    monkeypatch.setattr(network_monitor, "read_syn_overflow", lambda: counters.pop())
+    monkeypatch.setattr(network_monitor, "SynFloodMeter", lambda: SynFloodMeter(clock))
+    monkeypatch.setattr(network_monitor.IdleMeter, "update", lambda self, services: Counter())
+    ConnectionSensor(received.append, nobody).run(stop)
+    assert [event["kind"] for event in received] == kinds and not counters
 
 
 @pytest.fixture

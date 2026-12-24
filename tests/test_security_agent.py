@@ -100,6 +100,48 @@ def test_invasao_no_meio_de_um_ataque_distribuido_tem_alerta_proprio(storage, dd
     assert "45.33.32.200: conta comprometida" in storage.recent_alerts()[0]["message"]
 
 
+def syn_flood(clock, contained=True):
+    details = {"rate": 8700, "contained": contained}
+    return {"source": "trafego", "ip": "", "kind": "syn_flood", "details": details, "time": clock()}
+
+
+def test_quem_tenta_invadir_durante_um_ddos_pesa_mais(agent, storage, ddos, attack, clock):
+    """O DDoS pode ser só a distração. Um pico de visitas não é"""
+
+    def score(ip):
+        attack(5, ip=ip)
+        return storage.recent_decisions(1, ip)[0]["score"]
+
+    ddos(BOTS, 60, "conexoes")
+    assert score("45.33.32.201") == 40
+    ddos(BOTS)
+    assert score("45.33.32.202") == 60
+    assert "durante um DDoS de outros IPs" in storage.recent_decisions(1, "45.33.32.202")[0]["reasons"]
+    clock.advance(11 * 60)
+    assert score("45.33.32.203") == 40
+    agent.handle_event(syn_flood(clock))
+    assert score("45.33.32.204") == 60
+
+
+def test_syn_flood_gera_um_aviso_por_ataque_e_nenhum_bloqueio(agent, storage, clock):
+    """A origem dos pedidos pode ser falsa: bloquear puniria quem não tem nada com isso"""
+
+    def report(contained, times=1):
+        for _ in range(times):
+            clock.advance(10)
+            agent.submit(syn_flood(clock, contained))
+            agent.step()
+
+    report(contained=True, times=5)
+    assert len(storage.recent_alerts()) == 1 and "8.700 pedidos" in storage.recent_alerts()[0]["message"]
+    report(contained=False, times=5)
+    assert len(storage.recent_alerts()) == 2 and "tcp_syncookies=1" in storage.recent_alerts()[0]["message"]
+    clock.advance(11 * 60)
+    report(contained=True)
+    assert len(storage.recent_alerts()) == 3, "depois de uma pausa, é outro ataque"
+    assert not storage.recent_decisions() and not storage.active_blocks() and not agent.logger.errors()
+
+
 def test_quem_faz_barulho_nao_esconde_o_ataque_de_outro(agent, storage, clock):
     """Um ataque pode ser só a distração para outro"""
     noise = {"source": "site", "ip": ATTACKER, "kind": "injecao_sql", "details": {"techniques": ["x"]}}

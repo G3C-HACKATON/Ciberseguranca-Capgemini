@@ -63,7 +63,7 @@ class NotificationSystem:
         self._quota = Quota(ALERTS_PER_MINUTE, 60)
 
     def notify_threat(self, ip: str, decision: Decision, outcome: str, attackers: int = 1) -> None:
-        """Monta o alerta, envia aos canais configurados e registra o resultado no painel"""
+        """Avisa o que foi decidido sobre um IP"""
         author = "regras de reserva"
         if decision.author == "ia":
             author = f"IA, com {decision.confidence}% de confiança"
@@ -75,7 +75,10 @@ class NotificationSystem:
             f"Motivo: {decision.justification}"
         )
         # Uma conta invadida é avisada mesmo no meio de uma enxurrada de alertas
-        urgent = decision.attack_type == "conta comprometida"
+        self.notify(ip, message, urgent=decision.attack_type == "conta comprometida")
+
+    def notify(self, subject: str, message: str, urgent: bool = False) -> None:
+        """Envia aos canais configurados e registra o resultado no painel"""
         if self.config.mode == "demo":
             message = "🎬 DEMONSTRAÇÃO\n" + message
         if self.config.mode == "demo" and not self.config.demo_alerts:
@@ -87,4 +90,4 @@ class NotificationSystem:
         self.storage.add_alert(message, delivery)
         for channel, result in delivery.items():
             if result != "enviado":
-                self.logger.log_activity(f"Alerta sobre {ip} não entregue ({channel}): {result}", "error")
+                self.logger.log_activity(f"Alerta sobre {subject} não entregue ({channel}): {result}", "error")

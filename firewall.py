@@ -124,7 +124,7 @@ class ProtectedIPs:
         if self.is_listed(ip):
             return "está na sua lista de IPs protegidos"
         # Lidos a cada consulta porque mudam quando a máquina troca de rede
-        if str(address) in local_addresses():
+        if address.is_loopback or str(address) in local_addresses():
             return "é desta própria máquina"
         if str(address) in default_gateways():
             return "é o roteador da rede"

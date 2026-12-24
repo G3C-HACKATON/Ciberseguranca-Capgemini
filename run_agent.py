@@ -8,6 +8,7 @@ import sys
 import time
 
 from config import PROJECT_DIR, Config, ConfigError
+from evaluation import compare
 from firewall import FirewallError, NftFirewall, SimulatedFirewall
 from logger import SecurityLogger
 from network_monitor import (
@@ -95,12 +96,16 @@ def main() -> None:
     parser.add_argument("--painel", action="store_true", help="abre também o painel no navegador")
     parser.add_argument("--limpar-firewall", action="store_true", help="remove todos os bloqueios do agente e sai")
     parser.add_argument("--testar-chaves", action="store_true", help="usa cada serviço do .env uma vez e sai")
+    parser.add_argument("--avaliar-ia", action="store_true", help="mede os acertos da IA e das regras de reserva e sai")
     args = parser.parse_args()
     try:
         if args.limpar_firewall:
             clear_firewall()
         elif args.testar_chaves:
             check_keys()
+        elif args.avaliar_ia:
+            for result in compare(ThreatIntelligence(Config())):
+                print(result, flush=True)
         else:
             start(args.painel)
     except ConfigError as e:

@@ -8,6 +8,7 @@ from config import (
     ABUSEIPDB_POINTS,
     DECOY_CONTACT_POINTS,
     DISTRIBUTED_POINTS,
+    DURING_DDOS_POINTS,
     EVIDENCE_WINDOW,
     HIGH_SCORE,
     IDLE_CONNECTION_POINTS,
@@ -94,6 +95,7 @@ class Decision:
 def collect_facts(
     events: list[dict[str, Any]],
     local_network: bool = False,
+    during_ddos: bool = False,
     watched_before: bool = False,
     previous_blocks: int = 0,
     reputation: dict[str, int] | None = None,
@@ -140,6 +142,7 @@ def collect_facts(
         "conexoes_sem_pedido_completo": peak("sem_pedido"),
         "pico_de_requisicoes_por_segundo": peak("requisicoes"),
         "ips_na_mesma_enxurrada": max((flood["ips"] for flood in floods), default=0),
+        "ddos_de_outros_ips_em_andamento": during_ddos and not floods,
         "tentativas_de_injecao_de_sql": len(injections),
         "tecnicas_de_injecao_de_sql": sorted({name for e in injections for name in e["details"]["techniques"]}),
         "ja_estava_em_monitoramento": watched_before,
@@ -159,6 +162,16 @@ def is_distributed(facts: dict[str, Any]) -> bool:
     return points_for(DISTRIBUTED_POINTS, facts.get("ips_na_mesma_enxurrada", 0)) > 0
 
 
+def reveals_ddos(event: dict[str, Any]) -> bool:
+    """Diz se o evento faz parte de um ataque de muitos IPs, e não de um pico de visitas"""
+    if event["kind"] != "enxurrada":
+        return event["kind"] == "syn_flood"
+    # Dezenas de conexões vindas de vários IPs podem ser só muita gente, porque operadoras põem centenas de clientes
+    # atrás de cada um. É um ataque conjunto quando não completam pedidos, ou quando pedem demais
+    details = event["details"]
+    return details["measure"] != "conexoes" and points_for(DISTRIBUTED_POINTS, details["ips"]) > 0
+
+
 def _count(number: int, singular: str, plural: str) -> str:
     return f"{number} {singular if number == 1 else plural}"
 
@@ -167,9 +180,12 @@ def assess(facts: dict[str, Any]) -> Assessment:
     """Mede a evidência. A reputação sozinha nunca chega ao nível médio"""
     abuse = facts["reputacao"].get("abuseipdb_confianca") or 0
     detections = facts["reputacao"].get("virustotal_deteccoes") or 0
-    # Dezenas de conexões vindas de vários IPs podem ser só um pico de visitas, porque operadoras põem centenas de
-    # clientes atrás de cada um. É um ataque conjunto quando não completam pedidos, ou quando pedem demais
-    joint = facts["conexoes_sem_pedido_completo"] or facts["pico_de_requisicoes_por_segundo"]
+    joint = facts["conexoes_sem_pedido_completo"] or facts["pico_de_requisicoes_por_segundo"]  # como em reveals_ddos
+    intrusion = (
+        points_for(LOGIN_FAILURE_POINTS, facts["falhas_de_login"])
+        or facts["contatos_na_porta_isca"]
+        or facts["tentativas_de_injecao_de_sql"]
+    )
     evidence = [
         (
             points_for(LOGIN_FAILURE_POINTS, facts["falhas_de_login"]),
@@ -203,6 +219,10 @@ def assess(facts: dict[str, Any]) -> Assessment:
             points_for(UNKNOWN_USER_POINTS, facts["usuarios_inexistentes"]),
             _count(facts["usuarios_inexistentes"], "usuário inexistente", "usuários inexistentes"),
         ),
+        (
+            DURING_DDOS_POINTS if intrusion and facts["ddos_de_outros_ips_em_andamento"] else 0,
+            "durante um DDoS de outros IPs",
+        ),
         (WATCHED_BEFORE_POINTS if facts["ja_estava_em_monitoramento"] else 0, "já estava em monitoramento"),
         (points_for(ABUSEIPDB_POINTS, abuse), f"AbuseIPDB: {abuse}% de confiança de abuso"),
         (points_for(VIRUSTOTAL_POINTS, detections), f"VirusTotal: {_count(detections, 'detecção', 'detecções')}"),
@@ -221,14 +241,14 @@ def attack_type(facts: dict[str, Any]) -> AttackType:
         return "injeção de SQL"
     if facts["ips_na_mesma_enxurrada"]:
         return "negação de serviço"
-    if facts["login_aceito_apos_falhas"]:
-        return "erro de senha"
     if facts["usuarios_inexistentes"] >= 3:
         return "enumeração de usuários"
     if facts["falhas_de_login"] >= 5:
         return "força bruta"
     if facts["contatos_na_porta_isca"]:
         return "varredura"
+    if facts["login_aceito_apos_falhas"]:
+        return "erro de senha"
     return "indeterminado"
 
 
