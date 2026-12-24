@@ -10,7 +10,15 @@ import time
 from config import PROJECT_DIR, Config, ConfigError
 from firewall import FirewallError, NftFirewall, SimulatedFirewall
 from logger import SecurityLogger
-from network_monitor import DecoySensor, DemoSensor, NetworkMonitor, Sensor, SSHLogSensor
+from network_monitor import (
+    ConnectionSensor,
+    DecoySensor,
+    DemoSensor,
+    NetworkMonitor,
+    Sensor,
+    SiteLogSensor,
+    SSHLogSensor,
+)
 from notification import NotificationSystem, deliver
 from risk import assess, collect_facts, max_block_minutes
 from security_agent import SecurityAgent
@@ -34,7 +42,12 @@ def build_sensors(config: Config, agent: SecurityAgent, logger: SecurityLogger) 
     """Escolhe os sensores do modo. Encenação e detecção real nunca se misturam"""
     if config.mode == "demo":
         return [DemoSensor(agent.submit, agent.firewall.is_blocked, logger)]
-    sensors: list[Sensor] = [SSHLogSensor(agent.submit)]
+    expected = agent.protected_ips.is_listed
+    sensors: list[Sensor] = [
+        ConnectionSensor(agent.submit, expected),
+        SiteLogSensor(agent.submit, expected, config.site_logs),
+        SSHLogSensor(agent.submit),
+    ]
     if config.decoy_port:
         sensors.append(DecoySensor(agent.submit, config.decoy_port))
     return sensors

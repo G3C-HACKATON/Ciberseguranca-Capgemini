@@ -14,6 +14,7 @@ from notification import NotificationSystem
 from security_agent import SecurityAgent
 from storage import Storage
 from threat_intelligence import ThreatIntelligence
+from traffic import FloodMeter
 
 MAIN = str(Path(__file__).resolve().parent.parent / "main.py")
 ATTACKER = "203.0.113.5"
@@ -68,6 +69,20 @@ def test_mostra_o_que_o_agente_decidiu(panel, live_agent):
     # Três decisões sobre o mesmo atacante aparecem como um cartão com a trajetória
     assert texts(panel.markdown).count(ATTACKER) == 1
     assert "antes: registrado → em observação" in texts(panel.caption).replace("\\", "")
+
+
+def test_ataque_distribuido_ocupa_um_cartao_e_nao_esconde_o_outro_ataque(panel, live_agent):
+    bots = [f"198.51.100.{n}" for n in range(1, 16)]
+    for event in FloodMeter("sem_pedido").update(dict.fromkeys(bots, 5)):
+        live_agent.submit({**event, "time": time.time()})
+        live_agent.step()
+    panel.run()
+    assert not panel.exception
+    cards = texts(panel.markdown).replace("\\", "")
+    assert "**Ataque conjunto de 15 IPs** · cada um bloqueado por 1h" in cards
+    assert f"**{ATTACKER}** · bloqueado por 1h" in cards and "**198.51.100." not in cards
+    assert "negação de serviço" in texts(panel.caption).replace("\\", "")
+    assert {metric.label: metric.value for metric in panel.metric}["Bloqueados agora"] == "16"
 
 
 def test_a_trajetoria_nao_chama_de_bloqueado_o_que_falhou(panel, live_agent, monkeypatch):

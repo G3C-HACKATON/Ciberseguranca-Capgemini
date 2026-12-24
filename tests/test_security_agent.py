@@ -67,6 +67,81 @@ def test_monitorado_que_volta_pesa_mais(agent, storage, clock):
     assert storage.recent_decisions()[0]["score"] == 60
 
 
+BOTS = [f"198.51.100.{n}" for n in range(1, 31)]
+
+
+def test_ataque_distribuido_bloqueia_todos_e_gera_um_so_alerta(agent, storage, ddos, clock):
+    """Cada IP sozinho seria só suspeito. Trinta alertas esconderiam os que importam"""
+    ddos(BOTS)
+    assert {block["ip"] for block in storage.active_blocks()} == set(BOTS)
+    assert len(storage.recent_alerts(100)) == 1
+    assert "negação de serviço (ataque conjunto de 30 IPs)" in storage.recent_alerts()[0]["message"]
+    clock.advance(61 * 60)
+    agent.step()
+    ddos(BOTS)
+    assert len(storage.recent_alerts(100)) == 2, "outro ataque, uma hora depois, é outro incidente"
+    assert agent.logger.errors() == []
+
+
+def test_pico_de_visitas_e_observado_e_nao_bloqueado(storage, ddos):
+    """Operadoras de celular põem centenas de clientes atrás de cada IP. Todos com muitas conexões não é um ataque"""
+    ddos(BOTS, 60, "conexoes")
+    assert not storage.active_blocks() and len(storage.watchlist()) == len(BOTS)
+    assert len(storage.recent_alerts(100)) == 1
+
+
+def test_invasao_no_meio_de_um_ataque_distribuido_tem_alerta_proprio(storage, ddos, attack, agent, clock):
+    ddos(BOTS)
+    attack(5, ip="45.33.32.200")
+    event = parse_sshd_message("Accepted password for root from 45.33.32.200 port 9 ssh2")
+    agent.submit({**event, "time": clock()})
+    agent.step()
+    assert "45.33.32.200: conta comprometida" in storage.recent_alerts()[0]["message"]
+
+
+def test_quem_faz_barulho_nao_esconde_o_ataque_de_outro(agent, storage, clock):
+    """Um ataque pode ser só a distração para outro"""
+    noise = {"source": "site", "ip": ATTACKER, "kind": "injecao_sql", "details": {"techniques": ["x"]}}
+    for _ in range(20_000):
+        agent.submit({**noise, "time": clock()})
+    for port in range(10):
+        event = parse_sshd_message(f"Failed password for root from 45.33.32.200 port {port} ssh2")
+        agent.submit({**event, "time": clock()})
+    for _ in range(security_agent.WAITING_PER_IP + 10):
+        agent.step()
+    assert agent.firewall.is_blocked("45.33.32.200") and agent.firewall.is_blocked(ATTACKER)
+    assert not agent._waiting, "a contagem da fila deveria ter voltado a zero"
+
+
+def test_num_ataque_de_muitos_ips_a_reputacao_nao_atrasa_a_defesa(storage, clock, monkeypatch):
+    """Cada consulta externa leva um tempo, e a cota diária acabaria no primeiro ataque"""
+    from config import Config
+    from conftest import MemoryLogger
+    from firewall import SimulatedFirewall
+    from notification import NotificationSystem
+    from security_agent import SecurityAgent
+    from threat_intelligence import ThreatIntelligence
+    from traffic import FloodMeter
+
+    config, logger, asked = Config(), MemoryLogger(), []
+    agent = SecurityAgent(
+        config,
+        logger,
+        storage,
+        SimulatedFirewall(clock),
+        NotificationSystem(config, storage, logger),
+        ThreatIntelligence(config),
+        clock=clock,
+    )
+    monkeypatch.setattr(agent.threat_intel, "reputation", lambda ip: asked.append(ip) or {})
+    for event in FloodMeter("sem_pedido", clock).update(dict.fromkeys(BOTS, 5)):
+        agent.submit({**event, "time": clock()})
+    while not agent._queue.empty():
+        agent.step()
+    agent._workers.shutdown(wait=True)
+    assert len(storage.active_blocks()) == len(BOTS) and asked == []
+
+
 def test_falha_do_firewall_nao_vira_bloqueio(agent, storage, attack, monkeypatch):
     def refuse(ip, seconds):
         raise FirewallError("sem permissão")

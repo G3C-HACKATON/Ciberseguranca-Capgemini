@@ -10,6 +10,8 @@ import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+PROGRAM_FOLDERS = "/usr/sbin:/usr/bin:/sbin:/bin"
+
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -44,23 +46,29 @@ def is_local_network(ip: str) -> bool:
     return address.is_loopback or _in_any(address, LAN_NETWORKS)
 
 
-def _read_lines(path: str) -> list[str]:
+def read_lines(path: str) -> list[str]:
+    """Linhas de um arquivo do sistema, ou nenhuma se ele não existir nesta máquina"""
     try:
         return Path(path).read_text().splitlines()
     except OSError:
         return []
 
 
+def system_program(name: str) -> str | None:
+    """Caminho de um programa, procurado só nas pastas do sistema"""
+    return shutil.which(name, path=PROGRAM_FOLDERS)
+
+
 def local_addresses() -> set[str]:
     """Endereços de todas as interfaces desta máquina (Linux)"""
     found: set[str] = set()
     current = None
-    for line in _read_lines("/proc/net/fib_trie"):
+    for line in read_lines("/proc/net/fib_trie"):
         if "|--" in line:
             current = line.split()[-1]
         elif "host LOCAL" in line and current:
             found.add(current)
-    for line in _read_lines("/proc/net/if_inet6"):
+    for line in read_lines("/proc/net/if_inet6"):
         found.add(str(ipaddress.IPv6Address(bytes.fromhex(line.split()[0]))))
     return found
 
@@ -68,11 +76,11 @@ def local_addresses() -> set[str]:
 def default_gateways() -> set[str]:
     """Roteadores por onde esta máquina sai para a rede (Linux)"""
     found: set[str] = set()
-    for line in _read_lines("/proc/net/route")[1:]:
+    for line in read_lines("/proc/net/route")[1:]:
         fields = line.split()
         if len(fields) > 2 and fields[1] == "00000000" and fields[2] != "00000000":
             found.add(str(ipaddress.IPv4Address(int(fields[2], 16).to_bytes(4, sys.byteorder))))
-    for line in _read_lines("/proc/net/ipv6_route"):
+    for line in read_lines("/proc/net/ipv6_route"):
         fields = line.split()
         if len(fields) > 4 and fields[0] == "0" * 32 and fields[1] == "00" and fields[4] != "0" * 32:
             found.add(str(ipaddress.IPv6Address(bytes.fromhex(fields[4]))))
@@ -83,7 +91,7 @@ def dns_servers() -> set[str]:
     """Servidores DNS em uso, incluindo os reais por trás do systemd-resolved"""
     found: set[str] = set()
     for path in ("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"):
-        for line in _read_lines(path):
+        for line in read_lines(path):
             fields = line.split()
             if len(fields) > 1 and fields[0] == "nameserver":
                 try:
@@ -101,12 +109,16 @@ class ProtectedIPs:
         self._allow_lan = allow_lan
         self._demo = demo
 
+    def is_listed(self, ip: str) -> bool:
+        """Diz se o IP está na lista que a pessoa escreveu"""
+        return _in_any(ipaddress.ip_address(normalize_ip(ip)), self._extra)
+
     def reason(self, ip: str) -> str | None:
         """Explica por que o IP é protegido, ou devolve None se ele puder ser bloqueado"""
         address = ipaddress.ip_address(normalize_ip(ip))
         if self._demo and _in_any(address, DEMO_NETWORKS):
             return None
-        if _in_any(address, self._extra):
+        if self.is_listed(ip):
             return "está na sua lista de IPs protegidos"
         # Lidos a cada consulta porque mudam quando a máquina troca de rede
         if str(address) in local_addresses():
@@ -155,7 +167,7 @@ class NftFirewall:
 
     name = "nftables"
     TABLE = "inet agente_seguranca"
-    # Enviada em toda operação: recria a tabela se outro programa a tiver apagado e não muda nada se ela existir
+    # Recria a tabela se outro programa a tiver apagado e não muda nada se ela existir
     STRUCTURE = f"""
 add table {TABLE}
 add set {TABLE} bloqueados4 {{ type ipv4_addr; flags timeout; size 10000; }}
@@ -165,7 +177,6 @@ flush chain {TABLE} entrada
 add rule {TABLE} entrada ip saddr @bloqueados4 drop
 add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
 """
-    PROGRAM_FOLDERS = "/usr/sbin:/usr/bin:/sbin:/bin"
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -180,8 +191,14 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
         )
 
     def block(self, ip: str, seconds: float) -> None:
-        # Em kernels antigos, adicionar de novo não renova o prazo. Remover antes funciona em todos
-        self._run(self.STRUCTURE, *self._removal(ip), self._element("add", ip, seconds))
+        try:
+            # Sozinha, esta operação é cinco vezes mais rápida, o que faz diferença num ataque de centenas de IPs
+            self._run(self._element("create", ip, seconds))
+        except FirewallError:
+            # A tabela sumiu ou o IP já estava nela. Em kernels antigos, adicionar de novo não renova o prazo, e
+            # remover antes funciona em todos
+            self._run(self.STRUCTURE, *self._removal(ip), self._element("add", ip, seconds))
+        self._drop_connections(ip)
 
     def unblock(self, ip: str) -> None:
         self._run(self.STRUCTURE, *self._removal(ip))
@@ -197,6 +214,26 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
         """Apaga a tabela do agente e, com ela, todos os bloqueios"""
         self._run(f"add table {self.TABLE}", f"delete table {self.TABLE}")
 
+    def _drop_connections(self, ip: str) -> None:
+        """Encerra as conexões que o IP já tinha.
+
+        O bloqueio só impede novos pacotes: sem isto, as conexões de uma enxurrada continuariam ocupando
+        as vagas do serviço por minutos, e ele seguiria fora do ar.
+        """
+        program = system_program("ss")
+        address = ipaddress.ip_address(normalize_ip(ip))
+        target = f"[{address}]" if address.version == 6 else str(address)
+        if program:
+            try:
+                subprocess.run(
+                    [program, "--tcp", "--numeric", "--kill", "dst", target],
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass  # o bloqueio já vale; as conexões antigas acabam sozinhas
+
     def _removal(self, ip: str) -> tuple[str, str]:
         # Remover quem não está na lista é um erro, por isso o IP é adicionado antes
         return self._element("add", ip, 1), self._element("delete", ip)
@@ -208,7 +245,7 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
 
     def _run(self, *commands: str) -> None:
         """Executa tudo em uma única transação: ou vale inteira, ou nada muda"""
-        program = shutil.which("nft", path=self.PROGRAM_FOLDERS)
+        program = system_program("nft")
         if not program:
             raise FirewallError("o programa nft não está instalado")
         try:

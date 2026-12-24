@@ -71,6 +71,7 @@ def test_lista_do_usuario_aceita_ip_e_faixa(infrastructure):
     protected = ProtectedIPs(extra=["45.33.32.156", "104.16.0.0/16"])
     assert protected.reason("45.33.32.156") and protected.reason("104.16.9.9")
     assert protected.reason("104.17.0.1") is None
+    assert protected.is_listed("104.16.9.9") and not protected.is_listed("192.168.0.77")
 
 
 def test_liberar_a_rede_local_ainda_protege_o_roteador(infrastructure):

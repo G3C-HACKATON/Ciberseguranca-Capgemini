@@ -1,6 +1,7 @@
 import math
 import re
 import time
+from collections import Counter
 from datetime import datetime
 from typing import Any
 
@@ -11,6 +12,7 @@ import streamlit as st
 from config import EVIDENCE_WINDOW, Config
 from firewall import normalize_ip
 from logger import read_recent_logs
+from risk import is_distributed
 from security_agent import describe_minutes
 from storage import Storage
 from threat_intelligence import ThreatIntelligence
@@ -36,8 +38,11 @@ SERIES = [
     ("Falha de login", ("login_falhou", "conexao_recusada"), "#257de0", "#338ced"),
     ("Contato na porta-isca", ("porta_isca",), "#f47230", "#e76624"),
     ("Login aceito", ("login_aceito",), "#00b894", "#00a888"),
+    ("Enxurrada (DoS e DDoS)", ("enxurrada",), "#f2a600", "#d28e05"),
+    ("Injeção de SQL", ("injecao_sql",), "#ee7fac", "#e24d8b"),
 ]
 BUCKET = 2 * 60
+SAME_ATTACK_GAP = 60  # um ataque distribuído que para por mais tempo do que isto conta como outro
 
 
 def plain(text: object) -> str:
@@ -117,28 +122,48 @@ class SecurityUI:
         )
 
         st.subheader("Decisões do agente")
-        recent = self.storage.latest_by_ip(5)
-        if not recent:
+        incidents = self._latest_incidents(5)
+        if not incidents:
             st.caption("Nenhuma decisão ainda. Elas aparecem aqui assim que houver evidência contra um IP.")
-        for decision in recent:
-            self._render_decision(decision)
+        for incident in incidents:
+            self._render_incident(incident)
 
-    def _render_decision(self, decision: dict[str, Any]) -> None:
-        """Um cartão por IP: a decisão atual, o porquê e como ela evoluiu"""
+    def _latest_incidents(self, limit: int) -> list[list[dict[str, Any]]]:
+        """A última decisão de cada IP. As de um ataque distribuído ficam juntas, para não esconder as outras"""
+        incidents: list[list[dict[str, Any]]] = []
+        crowd: list[dict[str, Any]] = []
+        for decision in self.storage.latest_by_ip(1000):
+            distributed = is_distributed(decision["facts"])
+            if distributed and crowd and crowd[-1]["time"] - decision["time"] <= SAME_ATTACK_GAP:
+                crowd.append(decision)
+            elif len(incidents) < limit:
+                incidents.append([decision])
+                crowd = incidents[-1] if distributed else crowd
+        return incidents
+
+    def _render_incident(self, incident: list[dict[str, Any]]) -> None:
+        """Um cartão por IP ou ataque distribuído: a decisão atual, o porquê e como ela evoluiu"""
+        # Num ataque distribuído, a melhor explicação é a de quem foi julgado, e não a de quem seguiu o julgamento
+        decision = next((item for item in incident if item["seconds"] is not None), incident[0])
+        name, outcome = decision["ip"], decision["outcome"]
+        if len(incident) > 1:
+            name = f"Ataque conjunto de {len(incident)} IPs"
+            outcomes = Counter(item["outcome"] for item in incident).most_common()
+            outcome = " · ".join(f"{text} ({total})" for text, total in outcomes)
+            if len(outcomes) == 1:
+                outcome = f"cada um {outcomes[0][0]}"
         # Do resultado "bloqueado por 1h" ou "falha ao bloquear: motivo" fica só o começo
         earlier = [
             re.split(" por |[,:]", item["outcome"])[0]
             for item in reversed(self.storage.recent_decisions(5, decision["ip"]))
-            if decision["time"] - EVIDENCE_WINDOW < item["time"] and item["id"] < decision["id"]
+            if len(incident) == 1 and decision["time"] - EVIDENCE_WINDOW < item["time"] and item["id"] < decision["id"]
         ]
         with st.container(border=True, gap="xsmall"):
             with st.container(horizontal=True, horizontal_alignment="distribute"):
-                st.markdown(
-                    f"{ICONS[decision['action']]} **{decision['ip']}** · {plain(decision['outcome'])}", width="content"
-                )
+                st.markdown(f"{ICONS[decision['action']]} **{name}** · {plain(outcome)}", width="content")
                 st.markdown(AUTHORS[decision["author"]], width="content")
             st.markdown(plain(decision["justification"]))
-            notes = [ago(time.time() - decision["time"]), decision["attack_type"]]
+            notes = [ago(time.time() - incident[0]["time"]), decision["attack_type"]]
             if decision["confidence"] is not None:
                 notes.append(f"{decision['confidence']}% de confiança")
             if decision["seconds"] is not None:

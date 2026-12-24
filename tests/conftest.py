@@ -16,7 +16,7 @@ import pytest
 PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT))
 
-REAL_POPEN = subprocess.Popen  # para os poucos testes que precisam de um processo de verdade
+REAL_POPEN, REAL_RUN = subprocess.Popen, subprocess.run  # para os poucos testes que precisam de um processo de verdade
 
 ENV_NAMES = [
     "OPENAI_API_KEY",
@@ -29,6 +29,7 @@ ENV_NAMES = [
     "IPS_PROTEGIDOS",
     "BLOQUEAR_REDE_LOCAL",
     "PORTA_ISCA",
+    "LOG_DO_SITE",
     "IA_MODELO",
     "IA_MAX_POR_HORA",
     "ALERTAS_NA_DEMO",
@@ -242,6 +243,20 @@ def agent(storage, clock):
 
 
 ATTACKER = "203.0.113.5"
+
+
+@pytest.fixture
+def ddos(agent, clock):
+    """Encena um ataque distribuído: todos os IPs aparecem na mesma medição, como no sensor de verdade"""
+    from traffic import FloodMeter
+
+    def run(ips, amount=5, measure="sem_pedido"):
+        for event in FloodMeter(measure, clock).update(dict.fromkeys(ips, amount)):
+            agent.submit({**event, "time": clock()})
+        while not agent._queue.empty():
+            agent.step()
+
+    return run
 
 
 @pytest.fixture
