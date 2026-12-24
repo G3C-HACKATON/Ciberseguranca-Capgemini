@@ -2,16 +2,22 @@ import ipaddress
 import json
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property
-from typing import Literal
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import requests
-from pydantic import AliasPath, BaseModel, Field, ValidationError
+from pydantic import AliasPath, BaseModel, Field, SecretStr, ValidationError
 
-from config import HIGH_SCORE, MEDIUM_SCORE, MIN_BLOCK_MINUTES, WATCH_MINUTES
+from config import HIGH_SCORE, MEDIUM_SCORE, MIN_BLOCK_MINUTES, WATCH_MINUTES, Config
 from quota import Quota
-from risk import ACTIONS, ATTACK_TYPES, Decision
+from risk import Action, AttackType, Decision
+
+if TYPE_CHECKING:
+    from langchain_openai import ChatOpenAI
+
+T = TypeVar("T")
 
 HOUR = 60 * 60
 REQUEST_TIMEOUT = 5
@@ -65,8 +71,8 @@ class AIAnswer(BaseModel):
 
     # A IA preenche os campos nesta ordem: justificar antes de escolher faz a escolha partir dos fatos
     justificativa: str = Field(description="Uma ou duas frases curtas, em português simples, com os fatos que pesaram")
-    tipo_de_ataque: Literal[*ATTACK_TYPES]
-    acao: Literal[*ACTIONS]
+    tipo_de_ataque: AttackType
+    acao: Action
     minutos_de_bloqueio: int = Field(description="0 se a ação não for bloquear")
     confianca: int = Field(description="Quanto você confia nesta decisão, de 0 a 100")
 
@@ -87,20 +93,20 @@ class AbuseIPDBReport(BaseModel):
 class ThreatIntelligence:
     """Consulta a reputação de IPs em fontes externas e pede as decisões à IA"""
 
-    def __init__(self, config, clock=time.monotonic):
+    def __init__(self, config: Config, clock: Callable[[], float] = time.monotonic) -> None:
         self.config = config
         self._clock = clock
         self._lock = threading.Lock()
-        self._silenced = {}  # fonte → (até quando não consultar, motivo)
+        self._silenced: dict[str, tuple[float, str]] = {}  # fonte → (até quando não consultar, motivo)
         self._ai_quota = Quota(config.ai_max_per_hour, HOUR, clock)
         self._ai_failures = 0
-        self._ai_paused_until = 0
-        self._ai_failure = None  # motivo da última falha, ou None se a última chamada deu certo
+        self._ai_paused_until = 0.0
+        self._ai_failure: str | None = None  # motivo da última falha, ou None se a última chamada deu certo
 
     # Decisão por IA
 
     @property
-    def ai_problem(self):
+    def ai_problem(self) -> str | None:
         """Por que a IA não está decidindo agora, ou None se ela estiver pronta"""
         if not self.config.ai_max_per_hour:
             return "desligada no .env"
@@ -110,7 +116,7 @@ class ThreatIntelligence:
             return f"limite de {self.config.ai_max_per_hour} consultas por hora atingido"
         return self._ai_failure
 
-    def decide(self, facts, score, max_minutes):
+    def decide(self, facts: dict[str, Any], score: int, max_minutes: int) -> Decision:
         """Pede a decisão à IA. Lança AIUnavailable se ela não puder responder agora"""
         if not self.config.openai_api_key or self._clock() < self._ai_paused_until or not self._ai_quota.take():
             raise AIUnavailable(self.ai_problem)
@@ -118,7 +124,7 @@ class ThreatIntelligence:
             lambda: self._ask({"fatos": facts, "pontos_de_evidencia": score, "bloqueio_maximo_em_minutos": max_minutes})
         )
 
-    def check_ai(self):
+    def check_ai(self) -> None:
         """Confere a chave e o modelo sem custo, para o painel não prometer uma IA que não responde"""
         if self.config.openai_api_key and self.config.ai_max_per_hour:
             try:
@@ -127,12 +133,12 @@ class ThreatIntelligence:
                 pass  # o motivo já está em ai_problem
 
     @cached_property
-    def _ai(self):
+    def _ai(self) -> "ChatOpenAI":
         from langchain_openai import ChatOpenAI  # importar demora, e o painel não precisa da IA
 
         return ChatOpenAI(
             model=self.config.ai_model,
-            api_key=self.config.openai_api_key,
+            api_key=SecretStr(self.config.openai_api_key or ""),
             timeout=AI_TIMEOUT,
             max_retries=0,
             reasoning_effort="low",
@@ -140,7 +146,7 @@ class ThreatIntelligence:
             store=False,
         )
 
-    def _look_up_model(self):
+    def _look_up_model(self) -> None:
         import openai
 
         try:
@@ -148,11 +154,13 @@ class ThreatIntelligence:
         except openai.PermissionDeniedError:
             pass  # uma chave restrita pode decidir mesmo sem permissão para consultar modelos
 
-    def _ask(self, question):
+    def _ask(self, question: dict[str, Any]) -> Decision:
         started = time.monotonic()
         answer = self._ai.with_structured_output(AIAnswer, method="json_schema", strict=True).invoke(
             [("system", INSTRUCTIONS), ("human", json.dumps(question, ensure_ascii=False))]
         )
+        if not isinstance(answer, AIAnswer):
+            raise TypeError("a resposta da IA veio sem a decisão")
         return Decision(
             action=answer.acao,
             minutes=answer.minutos_de_bloqueio if answer.acao == "bloquear" else 0,
@@ -163,7 +171,7 @@ class ThreatIntelligence:
             seconds=time.monotonic() - started,
         )
 
-    def _call_ai(self, request):
+    def _call_ai(self, request: Callable[[], T]) -> T:
         """Faz a chamada e mantém atualizado o estado da IA. Falhas seguidas a deixam em pausa"""
         try:
             result = request()
@@ -180,7 +188,7 @@ class ThreatIntelligence:
             self._ai_failures = 0
         return result
 
-    def _explain_ai_failure(self, error):
+    def _explain_ai_failure(self, error: Exception) -> str:
         import openai
 
         status = getattr(error, "status_code", None)
@@ -203,7 +211,7 @@ class ThreatIntelligence:
 
     # Reputação
 
-    def reputation(self, ip):
+    def reputation(self, ip: str) -> dict[str, int]:
         """Consulta as duas fontes ao mesmo tempo e devolve, em números, só o que elas responderam"""
         if not ipaddress.ip_address(ip).is_global:
             return {}
@@ -215,18 +223,26 @@ class ThreatIntelligence:
         }
         return {name: value for name, value in found.items() if value is not None}
 
-    def check_virustotal(self, ip):
+    def check_virustotal(self, ip: str) -> dict[str, Any]:
         """Consulta o VirusTotal. Em caso de falha, devolve {"error": motivo}"""
         url = f"https://www.virustotal.com/api/v3/ip_addresses/{ip}"
         return self._query(ip, VirusTotalReport, url, "x-apikey", self.config.vt_api_key)
 
-    def check_abuseipdb(self, ip):
+    def check_abuseipdb(self, ip: str) -> dict[str, Any]:
         """Consulta o AbuseIPDB. Em caso de falha, devolve {"error": motivo}"""
         url = "https://api.abuseipdb.com/api/v2/check"
         params = {"ipAddress": ip, "maxAgeInDays": 90}
         return self._query(ip, AbuseIPDBReport, url, "Key", self.config.abuse_ipdb_key, params)
 
-    def _query(self, ip, report, url, key_header, key, params=None):
+    def _query(
+        self,
+        ip: str,
+        report: type[BaseModel],
+        url: str,
+        key_header: str,
+        key: str | None,
+        params: dict[str, str | int] | None = None,
+    ) -> dict[str, Any]:
         """Devolve os números descritos em report. Nada do que a fonte responda pode impedir a decisão"""
         if not ipaddress.ip_address(ip).is_global:
             return {"error": "IP da rede local ou reservado: não tem reputação pública"}
@@ -259,7 +275,7 @@ class ThreatIntelligence:
         self._silenced[key_header] = (self._clock() + seconds, reason)
         return {"error": reason}
 
-    def analyze_threat_intelligence(self, virustotal, abuseipdb):
+    def analyze_threat_intelligence(self, virustotal: dict[str, Any], abuseipdb: dict[str, Any]) -> str:
         """Resume as consultas em um nível. Sem nenhuma resposta o nível é SEM DADOS, e não BAIXO"""
         detections = virustotal.get("malicious")
         confidence = abuseipdb.get("abuse_confidence_score")

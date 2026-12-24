@@ -4,7 +4,7 @@ import pytest
 import requests
 
 from conftest import MemoryLogger
-from notification import NotificationSystem
+from notification import NotificationSystem, deliver
 from risk import Decision
 
 BLOCK = Decision("bloquear", 60, "ia", "força bruta", "Muitas falhas.", confidence=90)
@@ -24,24 +24,23 @@ def notifier(storage):
 
 
 @pytest.fixture
-def sent(monkeypatch):
-    """Troca a internet por uma lista do que seria enviado"""
-    messages = []
+def internet(monkeypatch):
+    """Uma internet de mentira: guarda o que seria enviado e responde o que o teste pedir"""
+    fake = SimpleNamespace(sent=[], status=200)
 
     def post(url, json, timeout):
-        messages.append((url, json))
-        if isinstance(sent.status, Exception):
-            raise sent.status
-        return SimpleNamespace(ok=sent.status < 400, status_code=sent.status)
+        fake.sent.append((url, json))
+        if isinstance(fake.status, Exception):
+            raise fake.status
+        return SimpleNamespace(ok=fake.status < 400, status_code=fake.status)
 
-    sent.status = 200
     monkeypatch.setattr(requests, "post", post)
-    return messages
+    return fake
 
 
-def test_envia_aos_dois_canais_e_registra(notifier, sent, storage):
+def test_envia_aos_dois_canais_e_registra(notifier, internet, storage):
     notifier.notify_threat("45.33.32.156", BLOCK, "bloqueado por 1h")
-    (telegram, telegram_body), (_, discord_body) = sent
+    (telegram, telegram_body), (_, discord_body) = internet.sent
     assert telegram.startswith("https://api.telegram.org/bot") and telegram_body["chat_id"] == "42"
     assert "bloqueado por 1h" in telegram_body["text"] and "IA, com 90%" in discord_body["content"]
     assert discord_body["allowed_mentions"] == {"parse": []}, "um alerta não pode notificar o servidor inteiro"
@@ -60,8 +59,8 @@ def test_envia_aos_dois_canais_e_registra(notifier, sent, storage):
         ),
     ],
 )
-def test_falha_no_envio_e_visivel_e_nao_expoe_a_credencial(notifier, sent, storage, status, reason):
-    globals()["sent"].status = status
+def test_falha_no_envio_e_visivel_e_nao_expoe_a_credencial(notifier, internet, storage, status, reason):
+    internet.status = status
     notifier.notify_threat("45.33.32.156", BLOCK, "bloqueado por 1h")
     delivery = storage.recent_alerts()[0]["delivery"]
     assert reason in delivery["Telegram"] and reason in delivery["Discord"]
@@ -69,26 +68,26 @@ def test_falha_no_envio_e_visivel_e_nao_expoe_a_credencial(notifier, sent, stora
     assert not any(secret in str(delivery) + str(notifier.logger.lines) for secret in SECRETS)
 
 
-def test_na_demonstracao_so_envia_se_pedirem(notifier, sent, storage):
+def test_na_demonstracao_so_envia_se_pedirem(notifier, internet, storage):
     notifier.config.mode = "demo"
     notifier.notify_threat("203.0.113.5", BLOCK, "bloqueado por 1h")
-    assert sent == [] and storage.recent_alerts()[0]["delivery"] == {}
+    assert internet.sent == [] and storage.recent_alerts()[0]["delivery"] == {}
     notifier.config.demo_alerts = True
     notifier.notify_threat("203.0.113.5", BLOCK, "bloqueado por 1h")
-    assert len(sent) == 2 and all("DEMONSTRAÇÃO" in str(body) for _, body in sent)
+    assert len(internet.sent) == 2 and all("DEMONSTRAÇÃO" in str(body) for _, body in internet.sent)
 
 
-def test_enxurrada_e_contida_mas_conta_invadida_sempre_avisa(notifier, sent, storage):
+def test_enxurrada_e_contida_mas_conta_invadida_sempre_avisa(notifier, internet, storage):
     for n in range(15):
         notifier.notify_threat(f"45.33.32.{n}", BLOCK, "bloqueado por 1h")
-    assert len(sent) == 20  # dez alertas, em dois canais
+    assert len(internet.sent) == 20  # dez alertas, em dois canais
     assert "omitido" in storage.recent_alerts()[0]["delivery"]["todos"]
     breach = Decision("bloquear", 60, "ia", "conta comprometida", "Login após 12 falhas.", confidence=90)
     notifier.notify_threat("45.33.32.99", breach, "bloqueado por 1h")
-    assert len(sent) == 22
+    assert len(internet.sent) == 22
 
 
-def test_configuracao_incompleta_e_apontada(notifier, sent):
+def test_configuracao_incompleta_e_apontada(notifier, internet):
     notifier.config.telegram_chat_id = ""
     notifier.config.discord_webhook = ""
-    assert notifier.deliver("oi") == {"Telegram": "falta o TELEGRAM_CHAT_ID no .env"} and sent == []
+    assert deliver(notifier.config, "oi") == {"Telegram": "falta o TELEGRAM_CHAT_ID no .env"} and internet.sent == []

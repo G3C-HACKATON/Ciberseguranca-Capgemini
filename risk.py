@@ -1,6 +1,8 @@
 """Apuração dos fatos, medida da evidência e travas sobre cada decisão"""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from typing import Any, Literal, get_args
 
 from config import (
     ABUSEIPDB_POINTS,
@@ -18,15 +20,12 @@ from config import (
     WATCHED_BEFORE_POINTS,
 )
 
-ACTIONS = ("registrar", "monitorar", "bloquear")
-ATTACK_TYPES = (
-    "força bruta",
-    "enumeração de usuários",
-    "varredura",
-    "conta comprometida",
-    "erro de senha",
-    "indeterminado",
-)
+# O que a IA e as regras podem escolher. Um valor fora destas listas é apontado pelo editor e recusado na resposta da IA
+Action = Literal["registrar", "monitorar", "bloquear"]
+AttackType = Literal[
+    "força bruta", "enumeração de usuários", "varredura", "conta comprometida", "erro de senha", "indeterminado"
+]
+ACTIONS: tuple[Action, ...] = get_args(Action)  # da mais branda para a mais firme
 
 # Contas que ataques automáticos costumam tentar
 COMMON_TARGETS = {
@@ -62,24 +61,30 @@ class Assessment:
     """Força da evidência contra um IP"""
 
     score: int
-    reasons: list
+    reasons: list[str]
 
 
 @dataclass(frozen=True)
 class Decision:
     """O que fazer com um IP e por quê"""
 
-    action: str
+    action: Action
     minutes: int
     author: str
-    attack_type: str
+    attack_type: AttackType
     justification: str
     confidence: int | None = None
     adjustment: str = ""
     seconds: float | None = None
 
 
-def collect_facts(events, local_network=False, watched_before=False, previous_blocks=0, reputation=None):
+def collect_facts(
+    events: list[dict[str, Any]],
+    local_network: bool = False,
+    watched_before: bool = False,
+    previous_blocks: int = 0,
+    reputation: dict[str, int] | None = None,
+) -> dict[str, Any]:
     """Resume os eventos de um IP em fatos numéricos.
 
     Só saem daqui contagens e categorias definidas por este código. Texto escrito pelo atacante,
@@ -118,15 +123,15 @@ def collect_facts(events, local_network=False, watched_before=False, previous_bl
     }
 
 
-def _points(table, value):
+def _points(table: Iterable[tuple[int, int]], value: int) -> int:
     return next((points for minimum, points in table if value >= minimum), 0)
 
 
-def _count(number, singular, plural):
+def _count(number: int, singular: str, plural: str) -> str:
     return f"{number} {singular if number == 1 else plural}"
 
 
-def assess(facts):
+def assess(facts: dict[str, Any]) -> Assessment:
     """Mede a evidência. A reputação sozinha nunca chega ao nível médio"""
     abuse = facts["reputacao"].get("abuseipdb_confianca") or 0
     detections = facts["reputacao"].get("virustotal_deteccoes") or 0
@@ -153,7 +158,7 @@ def assess(facts):
     return Assessment(sum(points for points, _ in evidence), reasons)
 
 
-def _attack_type(facts):
+def _attack_type(facts: dict[str, Any]) -> AttackType:
     if facts["login_aceito_apos_falhas"]:
         return "conta comprometida" if facts["falhas_de_login"] >= 5 else "erro de senha"
     if facts["usuarios_inexistentes"] >= 3:
@@ -165,9 +170,10 @@ def _attack_type(facts):
     return "indeterminado"
 
 
-def rule_decision(facts, assessment):
+def rule_decision(facts: dict[str, Any], assessment: Assessment) -> Decision:
     """Decisão de reserva, para quando a IA não responde"""
-    action, minutes = "registrar", 0
+    action: Action = "registrar"
+    minutes = 0
     if facts["login_aceito_apos_falhas"] and facts["falhas_de_login"] >= 5:
         # Pode ser o próprio dono da conta. Sem a IA para pesar o contexto, observar e avisar é o mais seguro
         action = "monitorar"
@@ -180,12 +186,12 @@ def rule_decision(facts, assessment):
     return Decision(action, minutes, "regras", _attack_type(facts), justification[:1].upper() + justification[1:] + ".")
 
 
-def max_block_minutes(score):
+def max_block_minutes(score: int) -> int:
     """Quanto mais fraca a evidência, mais curto o bloqueio máximo"""
     return _points(MAX_BLOCK_MINUTES, score)
 
 
-def apply_guardrails(decision, assessment, protected_reason=None):
+def apply_guardrails(decision: Decision, assessment: Assessment, protected_reason: str | None = None) -> Decision:
     """Limites que valem para qualquer decisão, venha da IA ou das regras"""
     if decision.action == "bloquear" and protected_reason:
         return replace(decision, action="monitorar", minutes=0, adjustment=f"não bloqueado: o IP {protected_reason}")

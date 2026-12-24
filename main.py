@@ -7,7 +7,7 @@ from threat_intelligence import ThreatIntelligence
 
 
 @st.cache_resource
-def load_ui():
+def load_ui() -> SecurityUI:
     """Uma única conexão com o banco, reaproveitada entre recarregamentos e abas"""
     config = Config()
     return SecurityUI(config, Storage(config.database), ThreatIntelligence(config))

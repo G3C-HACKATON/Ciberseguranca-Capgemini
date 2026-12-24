@@ -10,8 +10,8 @@ import time
 from config import PROJECT_DIR, Config, ConfigError
 from firewall import FirewallError, NftFirewall, SimulatedFirewall
 from logger import SecurityLogger
-from network_monitor import DecoySensor, DemoSensor, NetworkMonitor, SSHLogSensor
-from notification import NotificationSystem
+from network_monitor import DecoySensor, DemoSensor, NetworkMonitor, Sensor, SSHLogSensor
+from notification import NotificationSystem, deliver
 from risk import assess, collect_facts, max_block_minutes
 from security_agent import SecurityAgent
 from storage import Storage
@@ -20,7 +20,7 @@ from threat_intelligence import AIUnavailable, ThreatIntelligence
 HEARTBEAT_TIMEOUT = 6
 
 
-def is_already_running(storage):
+def is_already_running(storage: Storage) -> bool:
     """Dois agentes no mesmo banco agiriam em dobro. Um sinal de vida que avança revela o outro"""
     first = storage.get_state("agent")
     if not first or time.time() - first["time"] > HEARTBEAT_TIMEOUT:
@@ -30,17 +30,17 @@ def is_already_running(storage):
     return bool(last and last["time"] > first["time"])
 
 
-def build_sensors(config, agent, logger):
+def build_sensors(config: Config, agent: SecurityAgent, logger: SecurityLogger) -> list[Sensor]:
     """Escolhe os sensores do modo. Encenação e detecção real nunca se misturam"""
     if config.mode == "demo":
         return [DemoSensor(agent.submit, agent.firewall.is_blocked, logger)]
-    sensors = [SSHLogSensor(agent.submit)]
+    sensors: list[Sensor] = [SSHLogSensor(agent.submit)]
     if config.decoy_port:
         sensors.append(DecoySensor(agent.submit, config.decoy_port))
     return sensors
 
 
-def clear_firewall():
+def clear_firewall() -> None:
     """Botão de emergência: solta todos os IPs e registra a liberação, para que não sejam bloqueados de novo"""
     firewall = NftFirewall()
     firewall.clear()  # vem antes do banco para parar aqui se faltar permissão
@@ -54,7 +54,7 @@ def clear_firewall():
     print("Todos os bloqueios do agente foram removidos do firewall.")
 
 
-def check_keys():
+def check_keys() -> None:
     """Usa cada serviço do .env uma vez, de verdade, para conferir as chaves sem esperar um ataque"""
     config = Config()
     intel = ThreatIntelligence(config)
@@ -73,11 +73,11 @@ def check_keys():
         print(f"IA ({config.ai_model}): {e}")
     for name, check in (("VirusTotal", intel.check_virustotal), ("AbuseIPDB", intel.check_abuseipdb)):
         print(f"{name}: {check('8.8.8.8').get('error', 'ok')}")
-    for name, result in NotificationSystem(config).deliver("✅ Teste do Agente Autônomo de Segurança").items():
+    for name, result in deliver(config, "✅ Teste do Agente Autônomo de Segurança").items():
         print(f"{name}: {result}")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--painel", action="store_true", help="abre também o painel no navegador")
     parser.add_argument("--limpar-firewall", action="store_true", help="remove todos os bloqueios do agente e sai")
@@ -96,7 +96,7 @@ def main():
         sys.exit(f"O firewall não pôde ser usado: {e}.")
 
 
-def start(with_panel):
+def start(with_panel: bool) -> None:
     config = Config()
     if config.mode == "proteger" and os.geteuid() == 0:
         sys.exit("O agente não deve rodar como root. O README mostra como dar a ele só a permissão de rede.")

@@ -2,15 +2,18 @@ import math
 import re
 import time
 from datetime import datetime
+from typing import Any
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from config import EVIDENCE_WINDOW
+from config import EVIDENCE_WINDOW, Config
 from firewall import normalize_ip
 from logger import read_recent_logs
 from security_agent import describe_minutes
+from storage import Storage
+from threat_intelligence import ThreatIntelligence
 
 HOUR = 60 * 60
 AGENT_TIMEOUT = 10
@@ -37,12 +40,12 @@ SERIES = [
 BUCKET = 2 * 60
 
 
-def plain(text):
+def plain(text: object) -> str:
     """Neutraliza Markdown para exibir texto que não foi escrito por este código"""
     return re.sub(r"([\\`*_{}\[\]()#+\-.!|<>~$:])", r"\\\1", str(text))
 
 
-def ago(seconds):
+def ago(seconds: float) -> str:
     seconds = max(0, int(seconds))
     if seconds < 3:
         return "agora"
@@ -51,20 +54,20 @@ def ago(seconds):
     return f"há {describe_minutes(seconds // 60)}"
 
 
-def clock(timestamp):
+def clock(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp).strftime("%d/%m %H:%M:%S")
 
 
 class SecurityUI:
     """Painel de acompanhamento. Só observa: o agente trabalha igual com ele aberto ou fechado"""
 
-    def __init__(self, config, storage, threat_intel):
+    def __init__(self, config: Config, storage: Storage, threat_intel: ThreatIntelligence) -> None:
         self.config = config
         self.storage = storage
         self.threat_intel = threat_intel
         self.blocked_label = "Seriam bloqueados" if config.mode == "observar" else "Bloqueados"
 
-    def run(self):
+    def run(self) -> None:
         """Renderiza a página. Só as partes vivas se atualizam, sem recarregar o resto"""
         st.title("🛡️ Agente Autônomo de Segurança")
         show, message = MODES[self.config.mode]
@@ -76,7 +79,7 @@ class SecurityUI:
             self._render_ip_search()
             self._render_manual_control()
 
-    def _agent_state(self):
+    def _agent_state(self) -> dict[str, Any] | None:
         """Estado publicado pelo agente, ou None se ele não deu sinal de vida recentemente"""
         state = self.storage.get_state("agent")
         return state if state and time.time() - state["time"] < AGENT_TIMEOUT else None
@@ -84,7 +87,7 @@ class SecurityUI:
     # Partes vivas
 
     @st.fragment(run_every=2)
-    def _render_live(self):
+    def _render_live(self) -> None:
         """Situação atual e decisões mais recentes"""
         state = self._agent_state()
         if state:
@@ -120,7 +123,7 @@ class SecurityUI:
         for decision in recent:
             self._render_decision(decision)
 
-    def _render_decision(self, decision):
+    def _render_decision(self, decision: dict[str, Any]) -> None:
         """Um cartão por IP: a decisão atual, o porquê e como ela evoluiu"""
         # Do resultado "bloqueado por 1h" ou "falha ao bloquear: motivo" fica só o começo
         earlier = [
@@ -149,7 +152,7 @@ class SecurityUI:
             st.caption(plain(" · ".join(notes)))
 
     @st.fragment(run_every=10)
-    def _render_activity(self):
+    def _render_activity(self) -> None:
         """Gráfico de eventos na última hora"""
         st.subheader("Atividade na última hora")
         table = self._activity_table()
@@ -159,9 +162,10 @@ class SecurityUI:
         st.plotly_chart(self._activity_chart(table), width="stretch", key="activity", config={"displayModeBar": False})
         with st.expander("Ver em tabela"):
             busy = table[table.drop(columns="Horário").sum(axis=1) > 0]
-            st.dataframe(busy.assign(Horário=busy["Horário"].dt.strftime("%H:%M")), hide_index=True, width="stretch")
+            times = pd.DatetimeIndex(busy["Horário"]).strftime("%H:%M")
+            st.dataframe(busy.assign(Horário=times), hide_index=True, width="stretch")
 
-    def _activity_table(self):
+    def _activity_table(self) -> pd.DataFrame:
         """Conta os eventos de cada série em intervalos de dois minutos"""
         end = math.floor(time.time() / BUCKET) * BUCKET
         starts = range(end - HOUR + BUCKET, end + BUCKET, BUCKET)
@@ -177,7 +181,7 @@ class SecurityUI:
         return table
 
     @staticmethod
-    def _activity_chart(table):
+    def _activity_chart(table: pd.DataFrame) -> go.Figure:
         dark = getattr(st.context.theme, "type", None) == "dark"
         figure = go.Figure()
         for name, _, light_color, dark_color in SERIES:
@@ -206,7 +210,7 @@ class SecurityUI:
         return figure
 
     @st.fragment(run_every=5)
-    def _render_details(self):
+    def _render_details(self) -> None:
         """Listas completas, para quem quiser se aprofundar"""
         blocked, watched, history, alerts, log = st.tabs(
             [self.blocked_label, "Em observação", "Histórico de decisões", "Alertas", "Log"]
@@ -272,7 +276,7 @@ class SecurityUI:
             st.code("\n".join(read_recent_logs(self.config.log_file)) or "Log vazio.", language=None)
 
     @staticmethod
-    def _render_table(rows, empty_message):
+    def _render_table(rows: list[dict[str, Any]], empty_message: str) -> None:
         if rows:
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         else:
@@ -280,7 +284,7 @@ class SecurityUI:
 
     # Barra lateral
 
-    def _render_ip_search(self):
+    def _render_ip_search(self) -> None:
         st.header("Consultar um IP")
         with st.form("search", border=False):
             text = st.text_input("Endereço IP", placeholder="Ex.: 45.33.32.156")
@@ -295,10 +299,10 @@ class SecurityUI:
                 except ValueError:
                     st.session_state.search_result = None
                     st.error("Digite um endereço IP válido.")
-        if st.session_state.get("search_result"):
-            self._render_search_result(**st.session_state.search_result)
+        if result := st.session_state.get("search_result"):
+            self._render_search_result(**result)
 
-    def _render_search_result(self, ip, virustotal, abuseipdb):
+    def _render_search_result(self, ip: str, virustotal: dict[str, Any], abuseipdb: dict[str, Any]) -> None:
         level = self.threat_intel.analyze_threat_intelligence(virustotal, abuseipdb)
         st.markdown(f"**{ip}** · reputação: **{level.lower()}**")
         st.caption("VirusTotal: " + virustotal.get("error", f"{virustotal.get('malicious')} detecções maliciosas"))
@@ -316,7 +320,7 @@ class SecurityUI:
             + (f"{plain(known[0]['outcome'])} em {clock(known[0]['time'])}" if known else "nunca avaliado")
         )
 
-    def _render_manual_control(self):
+    def _render_manual_control(self) -> None:
         with st.expander("Intervenção manual (opcional)"):
             st.caption("O agente não precisa disto para trabalhar. Use apenas para corrigir uma decisão.")
             text = st.text_input("IP", key="manual_ip")
@@ -332,7 +336,7 @@ class SecurityUI:
                 )
             self._render_reply()
 
-    def _ask_agent(self, action, text):
+    def _ask_agent(self, action: str, text: str) -> None:
         try:
             st.session_state.request = self.storage.add_request(action, normalize_ip(text))
         except ValueError:
@@ -340,7 +344,7 @@ class SecurityUI:
             st.toast("Digite um endereço IP válido.", icon="⚠️")
 
     @st.fragment(run_every=1)
-    def _render_reply(self):
+    def _render_reply(self) -> None:
         """Mostra a resposta do agente ao último pedido"""
         request = st.session_state.get("request") and self.storage.request(st.session_state.request)
         if not request:
