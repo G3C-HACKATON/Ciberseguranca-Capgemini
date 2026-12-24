@@ -21,9 +21,11 @@ MODES = {
                              "o agente faria."),
     "proteger": (st.success, "**Modo proteção.** Os sensores e os bloqueios são reais."),
 }
+# O \ufe0f pede o emoji colorido: a fonte do Streamlit tem um desenho próprio, minúsculo, para estes dois
+ROBOT, LOCK = "🤖\ufe0f", "🔒\ufe0f"
 ICONS = {"registrar": "📝", "monitorar": "👁️", "bloquear": "🛡️"}
 PAST = {"registrar": "registrado", "monitorar": "em observação", "bloquear": "bloqueado"}
-AUTHORS = {"ia": "🤖 IA", "regras": "⚙️ Regras", "manual": "👤 Manual"}
+AUTHORS = {"ia": f"{ROBOT} IA", "regras": "⚙️ Regras", "manual": "👤 Manual"}
 
 # Séries do gráfico: nome, tipos de evento e cor nos temas claro e escuro (distinguíveis por daltônicos)
 SERIES = [
@@ -85,8 +87,11 @@ class SecurityUI:
         """Situação atual e decisões mais recentes"""
         state = self._agent_state()
         if state:
+            decider = f"{AUTHORS['ia']} ({state['ai_model']})"
+            if state["ai_problem"]:
+                decider = f"⚙️ regras de reserva, pois a IA está indisponível ({state['ai_problem']})"
             sensors = ", ".join(f"{name} ({status})" for name, status in state["sensors"].items())
-            st.markdown(f"🟢 **Agente ativo** {ago(time.time() - state['started'])} · "
+            st.markdown(f"🟢 **Agente ativo** {ago(time.time() - state['started'])} · Quem decide: {plain(decider)} · "
                         f"Firewall: {plain(state['firewall'])} · Sensores: {plain(sensors)}")
         else:
             st.error("**Agente parado.** Nada está sendo monitorado. Inicie com `python run_agent.py`.")
@@ -128,7 +133,7 @@ class SecurityUI:
             if earlier:
                 notes.append("antes: " + " → ".join(dict.fromkeys(earlier)))
             if decision["adjustment"]:
-                notes.append("🔒 trava: " + decision["adjustment"])
+                notes.append(f"{LOCK} trava: {decision['adjustment']}")
             st.caption(plain(" · ".join(notes)))
 
     @st.fragment(run_every=10)
@@ -204,8 +209,8 @@ class SecurityUI:
         with alerts:
             self._render_table([{
                 "Horário": clock(item["time"]), "Mensagem": item["message"],
-                "Entrega": ", ".join(f"{channel}: {result}" for channel, result in item["delivery"].items()),
-            } for item in self.storage.recent_alerts(50)], "Nenhum alerta enviado.")
+                "Envio": ", ".join(f"{name}: {result}" for name, result in item["delivery"].items()) or "só no painel",
+            } for item in self.storage.recent_alerts(50)], "Nenhum alerta ainda.")
         with log:
             st.code("\n".join(read_recent_logs(self.config.log_file)) or "Log vazio.", language=None)
 

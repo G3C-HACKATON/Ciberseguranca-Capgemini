@@ -4,14 +4,17 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from config import EVIDENCE_WINDOW, RULE_BLOCK_MINUTES, WATCH_MINUTES
+from config import EVIDENCE_WINDOW, HIGH_SCORE, RULE_BLOCK_MINUTES, WATCH_MINUTES
 from firewall import FirewallError, ProtectedIPError, ProtectedIPs, is_local_network, normalize_ip
-from risk import ACTIONS, apply_guardrails, assess, collect_facts, rule_decision
+from risk import ACTIONS, apply_guardrails, assess, collect_facts, max_block_minutes, rule_decision
+from threat_intelligence import AIUnavailable
 
 DAY = 24 * 60 * 60
 HISTORY_DAYS = 30
 QUEUE_LIMIT = 10_000
 EVENTS_PER_IP = 500
+MAX_WAITING_FOR_AI = 8
+AI_CHECK_INTERVAL = 5 * 60
 
 
 def describe_minutes(minutes):
@@ -25,12 +28,13 @@ def describe_minutes(minutes):
 class SecurityAgent:
     """Recebe os eventos dos sensores, decide e executa a resposta sem intervenção humana"""
 
-    def __init__(self, config, logger, storage, firewall, notifier, workers=None, clock=time.time):
+    def __init__(self, config, logger, storage, firewall, notifier, threat_intel, workers=None, clock=time.time):
         self.config = config
         self.logger = logger
         self.storage = storage
         self.firewall = firewall
         self.notifier = notifier
+        self.threat_intel = threat_intel
         self.sensors = []
         self.protected_ips = ProtectedIPs(config.protected_ips, config.allow_lan_block, demo=config.mode == "demo")
 
@@ -40,8 +44,10 @@ class SecurityAgent:
         self._workers = workers or ThreadPoolExecutor(max_workers=4, thread_name_prefix="decisao")
         self._lock = threading.Lock()
         self._deciding = set()
-        self._decided = {}  # ip → (quando, pontuação, login aceito após falhas)
+        self._decided = {}  # ip → (quando, *_weigh(fatos))
         self._last_heartbeat = self._last_cleanup = self._last_purge = 0
+        self._last_ai_check = clock()
+        self._ai_problem = None
         self._stopping = False
 
     # Ciclo de vida
@@ -59,7 +65,9 @@ class SecurityAgent:
 
     def run(self):
         """Funciona sozinho até que peçam para parar"""
-        self.logger.log_activity(f"Agente iniciado no modo {self.config.mode} (firewall {self.firewall.name})", "success")
+        self.logger.log_activity(f"Agente iniciado no modo {self.config.mode}, com firewall {self.firewall.name}",
+                                 "success")
+        self._workers.submit(self.threat_intel.check_ai)
         try:
             while not self._stopping:
                 try:
@@ -86,6 +94,9 @@ class SecurityAgent:
         if now - self._last_cleanup >= 5:
             self._last_cleanup = now
             self._expire()
+        if self.threat_intel.ai_problem and now - self._last_ai_check >= AI_CHECK_INTERVAL:
+            self._last_ai_check = now
+            self._workers.submit(self.threat_intel.check_ai)
         if now - self._last_purge >= DAY:
             self._last_purge = now
             self.storage.purge(now - HISTORY_DAYS * DAY)
@@ -103,10 +114,18 @@ class SecurityAgent:
         self.firewall.restore(blocks)
 
     def _send_heartbeat(self):
+        problem = self.threat_intel.ai_problem
         self.storage.set_state("agent", {
             "time": self._clock(), "started": self._started, "pid": os.getpid(), "mode": self.config.mode,
             "firewall": self.firewall.name, "sensors": {sensor.name: sensor.status for sensor in self.sensors},
+            "ai_model": self.config.ai_model, "ai_problem": problem,
         })
+        if problem != self._ai_problem:
+            self._ai_problem = problem
+            if problem:
+                self.logger.log_activity(f"IA indisponível: {problem}. As regras de reserva decidem", "warning")
+            else:
+                self.logger.log_activity("A IA voltou a decidir", "success")
 
     def _expire(self):
         for ip in self.storage.expire_blocks():
@@ -143,25 +162,33 @@ class SecurityAgent:
             local_network=is_local_network(ip),
             watched_before=bool(watched and watched["since"] < now - EVIDENCE_WINDOW),
             previous_blocks=self.storage.count_blocks(ip, now - HISTORY_DAYS * DAY),
+            reputation=self.storage.reputation(ip),
         )
 
+    @staticmethod
+    def _weigh(facts):
+        """O que se compara para saber se a situação piorou: pontos, invasão e volume do ataque"""
+        return (assess(facts).score, facts["login_aceito_apos_falhas"],
+                facts["falhas_de_login"] + facts["contatos_na_porta_isca"])
+
     def _consider(self, ip):
-        """Pede uma decisão só quando a evidência contra o IP aumentou desde a última"""
+        """Pede uma decisão só quando a situação do IP piorou desde a última"""
         block = self.storage.active_block(ip)
         if block:
             self._confirm_block(block)
             return
-        facts = self._gather(ip)
-        score, breached = assess(facts).score, facts["login_aceito_apos_falhas"]
+        weight = score, breached, volume = self._weigh(self._gather(ip))
         start = self._evidence_start(ip)
         with self._lock:
-            when, last_score, last_breached = self._decided.get(ip, (0, 0, False))
+            when, last_score, last_breached, last_volume = self._decided.get(ip, (0, 0, False, 0))
             if score == 0 or ip in self._deciding:
                 return
-            if when > start and score <= last_score and breached <= last_breached:
+            # Com a pontuação já alta, um ataque que dobra de tamanho merece ser reavaliado
+            insists = score >= HIGH_SCORE and volume >= 2 * last_volume
+            if when > start and score <= last_score and breached <= last_breached and not insists:
                 return
             self._deciding.add(ip)
-            self._decided[ip] = (self._clock(), score, breached)
+            self._decided[ip] = (self._clock(), *weight)
         self._workers.submit(self._decide, ip)
 
     def _confirm_block(self, block):
@@ -177,13 +204,15 @@ class SecurityAgent:
 
     def _decide(self, ip):
         try:
+            self._look_up_reputation(ip)
             facts = self._gather(ip)
             assessment = assess(facts)
             with self._lock:
                 # A evidência pode ter crescido na fila: vale a que a decisão está usando
-                self._decided[ip] = (self._clock(), assessment.score, facts["login_aceito_apos_falhas"])
-            decision = rule_decision(facts, assessment)
-            decision = apply_guardrails(decision, assessment, self.protected_ips.reason(ip))
+                self._decided[ip] = (self._clock(), *self._weigh(facts))
+            protected_reason = self.protected_ips.reason(ip)
+            decision = self._choose(facts, assessment, 0 if protected_reason else max_block_minutes(assessment.score))
+            decision = apply_guardrails(decision, assessment, protected_reason)
             self._carry_out(ip, decision, assessment, facts)
         except Exception as e:  # sem isto, a thread engoliria o erro em silêncio
             self.logger.log_activity(f"Erro ao decidir sobre {ip}: {type(e).__name__}: {e}", "error")
@@ -194,6 +223,25 @@ class SecurityAgent:
         with self._lock:
             self._deciding.discard(ip)
         self._consider(ip)  # pode ter chegado evidência nova durante a decisão
+
+    def _look_up_reputation(self, ip):
+        """Consulta as fontes externas no máximo uma vez por dia para cada IP"""
+        if self.storage.reputation(ip) is None:
+            reputation = self.threat_intel.reputation(ip)
+            if reputation:
+                self.storage.save_reputation(ip, reputation)
+
+    def _choose(self, facts, assessment, max_minutes):
+        """Quem decide é a IA. As regras assumem se ela não responder"""
+        with self._lock:
+            waiting = len(self._deciding)
+        # Num ataque vindo de muitos IPs ao mesmo tempo, esperar pela IA deixaria a defesa para trás
+        if waiting <= MAX_WAITING_FOR_AI:
+            try:
+                return self.threat_intel.decide(facts, assessment.score, max_minutes)
+            except AIUnavailable:
+                pass  # o motivo aparece no painel e no log pelo sinal de vida
+        return rule_decision(facts, assessment)
 
     def _carry_out(self, ip, decision, assessment, facts):
         """Executa a decisão, registra e avisa"""

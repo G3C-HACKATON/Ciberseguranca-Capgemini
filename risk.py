@@ -8,6 +8,8 @@ from config import (
 )
 
 ACTIONS = ("registrar", "monitorar", "bloquear")
+ATTACK_TYPES = ("força bruta", "enumeração de usuários", "varredura", "conta comprometida", "erro de senha",
+                "indeterminado")
 
 # Contas que ataques automáticos costumam tentar
 COMMON_TARGETS = {

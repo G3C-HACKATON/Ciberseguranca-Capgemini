@@ -9,12 +9,21 @@ PUBLIC_IP = "45.33.32.156"
 
 
 @pytest.fixture
-def intel():
-    return ThreatIntelligence(SimpleNamespace(vt_api_key="chave-falsa", abuse_ipdb_key="chave-falsa"))
+def intel(clock):
+    config = SimpleNamespace(vt_api_key="chave-falsa", abuse_ipdb_key="chave-falsa", openai_api_key="",
+                             ai_max_per_hour=1)
+    return ThreatIntelligence(config, clock)
 
 
-def respond(monkeypatch, status=200, body=None):
-    monkeypatch.setattr(requests, "get", lambda *a, **k: SimpleNamespace(status_code=status, json=lambda: body))
+def respond(monkeypatch, status=200, body=None, headers=None):
+    """Troca a internet por uma resposta fixa e devolve a lista de endereços consultados"""
+    asked = []
+
+    def get(url, **kwargs):
+        asked.append(url)
+        return SimpleNamespace(status_code=status, json=lambda: body, headers=headers or {})
+    monkeypatch.setattr(requests, "get", get)
+    return asked
 
 
 def test_le_as_respostas_das_apis(monkeypatch, intel):
@@ -50,3 +59,42 @@ def test_ip_limpo_e_diferente_de_sem_dados(intel, detections, confidence, level)
     virustotal = {"error": "x"} if detections is None else {"malicious": detections}
     abuseipdb = {"error": "x"} if confidence is None else {"abuse_confidence_score": confidence}
     assert intel.analyze_threat_intelligence(virustotal, abuseipdb) == level
+
+
+def test_reputacao_traz_so_o_que_as_fontes_responderam(monkeypatch, intel):
+    answers = {"virustotal": {"data": {"attributes": {"last_analysis_stats": {"malicious": 4}}}},
+               "abuseipdb": {"data": {"abuseConfidenceScore": 90}}}
+
+    def get(url, **kwargs):
+        name = "virustotal" if "virustotal" in url else "abuseipdb"
+        return SimpleNamespace(status_code=200 if name in answers else 500, json=lambda: answers[name], headers={})
+    monkeypatch.setattr(requests, "get", get)
+    assert intel.reputation(PUBLIC_IP) == {"virustotal_deteccoes": 4, "abuseipdb_confianca": 90}
+    del answers["abuseipdb"]
+    assert intel.reputation(PUBLIC_IP) == {"virustotal_deteccoes": 4}
+
+
+@pytest.mark.parametrize("status, headers, seconds", [
+    (429, {"Retry-After": "3600"}, 3600), (429, {}, 60), (500, {}, 60),
+])
+def test_fonte_com_problema_descansa_antes_da_proxima_consulta(monkeypatch, intel, clock, status, headers, seconds):
+    asked = respond(monkeypatch, status, headers=headers)
+    first = intel.check_abuseipdb(PUBLIC_IP)
+    clock.advance(seconds - 1)
+    assert intel.check_abuseipdb(PUBLIC_IP) == first and len(asked) == 1
+    clock.advance(1)
+    intel.check_abuseipdb(PUBLIC_IP)
+    assert len(asked) == 2
+
+
+def test_reputacao_pesa_na_decisao_e_e_consultada_uma_vez_por_dia(agent, attack, storage, clock, monkeypatch):
+    asked = []
+    monkeypatch.setattr(agent.threat_intel, "reputation", lambda ip: asked.append(ip) or {"abuseipdb_confianca": 95})
+    attack(3, ip=PUBLIC_IP)
+    decision = storage.recent_decisions()[0]
+    assert decision["score"] == 35 and "AbuseIPDB: 95% de confiança de abuso" in decision["reasons"]
+    attack(7, ip=PUBLIC_IP)
+    assert len(asked) == 1
+    clock.advance(24 * 60 * 60)
+    attack(3, ip=PUBLIC_IP)
+    assert len(asked) == 2

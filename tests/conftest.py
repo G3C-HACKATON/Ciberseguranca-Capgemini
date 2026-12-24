@@ -1,9 +1,13 @@
 """Rede de segurança dos testes: nada sai para a internet, nenhum comando roda e o .env real não é lido"""
+import json
 import os
 import signal
 import socket
 import subprocess
 import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -14,7 +18,8 @@ sys.path.insert(0, str(PROJECT))
 REAL_POPEN = subprocess.Popen  # para os poucos testes que precisam de um processo de verdade
 
 ENV_NAMES = ["OPENAI_API_KEY", "VT_API_KEY", "ABUSE_IPDB_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
-             "DISCORD_WEBHOOK", "MODO", "IPS_PROTEGIDOS", "BLOQUEAR_REDE_LOCAL", "PORTA_ISCA"]
+             "DISCORD_WEBHOOK", "MODO", "IPS_PROTEGIDOS", "BLOQUEAR_REDE_LOCAL", "PORTA_ISCA",
+             "IA_MODELO", "IA_MAX_POR_HORA", "ALERTAS_NA_DEMO"]
 
 
 class Clock:
@@ -49,6 +54,67 @@ class MemoryLogger:
 
     def errors(self):
         return [message for level, message in self.lines if level == "error"]
+
+
+class FakeOpenAI:
+    """Um servidor local no lugar da OpenAI. Guarda os pedidos e responde o que o teste definir"""
+
+    def __init__(self):
+        self.requests = []
+        self.answer = {"justificativa": "Muitas falhas em poucos segundos.", "tipo_de_ataque": "força bruta",
+                       "acao": "bloquear", "minutos_de_bloqueio": 120, "confianca": 93}
+        self.failure = None  # (código HTTP, código do erro), para simular uma recusa
+        self.content = None  # texto cru, para simular uma resposta fora do formato
+        self.delay = 0
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.reply({"id": "gpt-6-luna", "object": "model", "created": 0, "owned_by": "openai"})
+
+            def do_POST(self):
+                fake.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                content = fake.content or json.dumps(fake.answer, ensure_ascii=False)
+                self.reply({"id": "x", "object": "chat.completion", "created": 0, "model": "gpt-6-luna", "choices": [
+                    {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}]})
+
+            def reply(self, body):
+                time.sleep(fake.delay)
+                status = 200
+                if fake.failure:
+                    status, code = fake.failure
+                    # A OpenAI repete um pedaço da chave na mensagem de erro
+                    body = {"error": {"message": "Incorrect API key provided: sk-tes***sso", "type": "x", "code": code}}
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_port}/v1"
+        threading.Thread(target=self._server.serve_forever, args=(0.01,), daemon=True).start()
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+
+    def question(self, index=-1):
+        """O que a IA recebeu para decidir"""
+        return json.loads(self.requests[index]["messages"][-1]["content"])
+
+
+@pytest.fixture
+def openai(monkeypatch, isolated):
+    server = FakeOpenAI()
+    monkeypatch.setenv("OPENAI_BASE_URL", server.url)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-teste-secreto-nao-vazar")
+    yield server
+    server.close()
 
 
 @pytest.fixture(autouse=True)
@@ -86,12 +152,12 @@ def commands(monkeypatch):
 @pytest.fixture
 def launch(tmp_path):
     """Inicia processos de verdade. Ao fim do teste, encerra cada um com tudo o que ele tiver aberto"""
-    # Chaves vazias têm prioridade sobre o .env, então o processo não usa as reais
-    environment = {**os.environ, **dict.fromkeys(ENV_NAMES, ""), "PASTA_DADOS": str(tmp_path)}
     processes = []
 
     def start(*command, **variables):
-        process = REAL_POPEN(command, cwd=PROJECT, env={**environment, **variables}, start_new_session=True,
+        # Chaves vazias têm prioridade sobre o .env, então o processo não usa as reais
+        environment = {**dict.fromkeys(ENV_NAMES, ""), **os.environ, "PASTA_DADOS": str(tmp_path), **variables}
+        process = REAL_POPEN(command, cwd=PROJECT, env=environment, start_new_session=True,
                              stdout=(tmp_path / "saida.txt").open("w"), stderr=subprocess.STDOUT)
         processes.append(process)
         return process
@@ -118,11 +184,30 @@ def storage(tmp_path, clock):
 
 @pytest.fixture
 def agent(storage, clock):
-    """Agente completo no modo demo, com tudo local e imediato"""
+    """Agente completo no modo demo, com tudo local e imediato. Sem a chave da IA, quem decide são as regras"""
     from config import Config
     from firewall import SimulatedFirewall
     from notification import NotificationSystem
     from security_agent import SecurityAgent
+    from threat_intelligence import ThreatIntelligence
     config, logger = Config(), MemoryLogger()
     return SecurityAgent(config, logger, storage, SimulatedFirewall(clock), NotificationSystem(config, storage, logger),
-                         workers=ImmediateWorkers(), clock=clock)
+                         ThreatIntelligence(config, clock), workers=ImmediateWorkers(), clock=clock)
+
+
+ATTACKER = "203.0.113.5"
+
+
+@pytest.fixture
+def attack(agent, clock):
+    """Encena falhas de login contra o agente, uma a uma, com o relógio andando"""
+    from network_monitor import parse_sshd_message
+    ports = iter(range(1000, 60000))
+
+    def run(failures=1, ip=ATTACKER, user="root", pace=1):
+        for _ in range(failures):
+            clock.advance(pace)
+            event = parse_sshd_message(f"Failed password for {user} from {ip} port {next(ports)} ssh2")
+            agent.submit({**event, "time": clock()})
+            agent.step()
+    return run

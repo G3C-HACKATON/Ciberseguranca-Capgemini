@@ -1,6 +1,6 @@
 # Agente Autônomo de Segurança Cibernética
 
-> **Estado atual:** em reforma. O agente já roda sozinho, detecta ataques reais e bloqueia no firewall do Linux, mas a IA ainda não está ligada.
+> **Estado atual:** em reforma. O agente detecta ataques reais, a IA decide a resposta e o bloqueio acontece no firewall do Linux. Falta atualizar este README por completo.
 
 ## Arquitetura
 

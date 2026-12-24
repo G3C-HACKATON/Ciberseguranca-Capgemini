@@ -53,7 +53,8 @@ def test_abre_e_fecha_o_painel_junto(start):
     assert wait_for(lambda: not healthy(), 5)
 
 
-def test_conexao_real_na_porta_isca_vira_decisao(start, tmp_path):
+def test_conexao_real_na_porta_isca_vira_decisao_da_ia(openai, start, tmp_path):
+    """Processo, sensor, IA e travas de verdade. Só a OpenAI é de imitação"""
     with socket.create_server(("127.0.0.1", 0)) as free:
         port = free.getsockname()[1]
     process = start(MODO="observar", PORTA_ISCA=str(port))
@@ -63,11 +64,21 @@ def test_conexao_real_na_porta_isca_vira_decisao(start, tmp_path):
         visitor.sendall(b"GET / HTTP/1.1\r\n\r\n")
     assert wait_for(storage.recent_decisions)
     decision = storage.recent_decisions()[0]
-    assert decision["ip"] == "127.0.0.1" and decision["action"] == "monitorar"
-    assert decision["reasons"] == ["1 contato na porta-isca"]
+    assert decision["ip"] == "127.0.0.1" and decision["reasons"] == ["1 contato na porta-isca"]
+    assert openai.question()["fatos"]["protocolos_na_porta_isca"] == ["http"]
+    assert decision["author"] == "ia" and decision["action"] == "monitorar"
+    assert "própria máquina" in decision["adjustment"]  # a IA mandou bloquear, mas a trava impediu
+    assert storage.get_state("agent")["ai_problem"] is None
     process.send_signal(signal.SIGTERM)
     assert process.wait(10) == 0
     storage.close()
+
+
+def test_testar_chaves_usa_cada_servico_uma_vez(openai, start, tmp_path):
+    assert start("--testar-chaves").wait(20) == 0
+    output = (tmp_path / "saida.txt").read_text()
+    assert "IA (gpt-6-luna): ok, decidiu bloquear" in output and "VirusTotal: chave não configurada" in output
+    assert len(openai.requests) == 1
 
 
 @pytest.mark.parametrize("args, mode, message", [
