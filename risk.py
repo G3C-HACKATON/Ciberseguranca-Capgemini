@@ -59,8 +59,9 @@ def collect_facts(events, local_network=False, watched_before=False, previous_bl
         "janela_em_minutos": EVIDENCE_WINDOW // 60,
         "origem": "rede local" if local_network else "internet",
         "falhas_de_login": len(attempts),
-        "usuarios_distintos": len({e["details"]["user"] for e in attempts}),
-        "usuarios_inexistentes": len({e["details"]["user"] for e in attempts if not e["details"]["known"]}),
+        # Conexões barradas pelo próprio SSH não informam o usuário: user e known vêm como None
+        "usuarios_distintos": len({e["details"]["user"] for e in attempts} - {None}),
+        "usuarios_inexistentes": len({e["details"]["user"] for e in attempts if e["details"]["known"] is False}),
         "mirou_contas_visadas": any(e["details"]["user"] in COMMON_TARGETS for e in attempts),
         "segundos_entre_tentativas": round((times[-1] - times[0]) / (len(times) - 1), 1) if len(times) > 1 else None,
         "login_aceito_apos_falhas": any(

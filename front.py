@@ -17,6 +17,8 @@ AGENT_TIMEOUT = 10
 
 MODES = {
     "demo": (st.info, "**Modo demonstração.** Os ataques são encenados e o firewall desta máquina não é alterado."),
+    "observar": (st.warning, "**Modo observação.** Os sensores são reais, mas nada é bloqueado: o painel mostra o que "
+                             "o agente faria."),
 }
 ICONS = {"registrar": "📝", "monitorar": "👁️", "bloquear": "🛡️"}
 PAST = {"registrar": "registrado", "monitorar": "em observação", "bloquear": "bloqueado"}
@@ -56,6 +58,7 @@ class SecurityUI:
         self.config = config
         self.storage = storage
         self.threat_intel = threat_intel
+        self.blocked_label = "Seriam bloqueados" if config.mode == "observar" else "Bloqueados"
 
     def run(self):
         """Renderiza a página. Só as partes vivas se atualizam, sem recarregar o resto"""
@@ -91,7 +94,7 @@ class SecurityUI:
         total = sum(row["total"] for row in decisions)
         by_ai = sum(row["total"] for row in decisions if row["author"] == "ia")
         columns = st.columns(4)
-        columns[0].metric("Bloqueados agora", len(self.storage.active_blocks()), border=True)
+        columns[0].metric(f"{self.blocked_label} agora", len(self.storage.active_blocks()), border=True)
         columns[1].metric("Em observação", len(self.storage.watchlist()), border=True)
         columns[2].metric("Decisões em 24h", total, border=True)
         columns[3].metric("Decididas pela IA", f"{by_ai / total:.0%}" if total else "–", border=True,
@@ -178,7 +181,7 @@ class SecurityUI:
     def _render_details(self):
         """Listas completas, para quem quiser se aprofundar"""
         blocked, watched, history, alerts, log = st.tabs(
-            ["Bloqueados", "Em observação", "Histórico de decisões", "Alertas", "Log"])
+            [self.blocked_label, "Em observação", "Histórico de decisões", "Alertas", "Log"])
         now = time.time()
         with blocked:
             self._render_table([{

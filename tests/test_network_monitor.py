@@ -1,9 +1,16 @@
+import json
+import socket
+import struct
+import subprocess
+import sys
 import threading
 
 import pytest
 
 import network_monitor
-from network_monitor import DemoSensor, NetworkMonitor, parse_sshd_message
+from conftest import REAL_POPEN
+from network_monitor import DecoySensor, DemoSensor, NetworkMonitor, SSHLogSensor, parse_sshd_message
+from risk import assess, collect_facts
 
 
 @pytest.mark.parametrize("line, kind, user, known", [
@@ -21,6 +28,24 @@ def test_entende_as_mensagens_do_sshd(line, kind, user, known):
     event = parse_sshd_message(line)
     assert event["kind"] == kind and event["ip"] == "203.0.113.5"
     assert event["details"] == {"user": user, "known": known, "port": 51234}
+
+
+def test_conta_quem_o_ssh_ja_esta_barrando():
+    """Linhas reais do OpenSSH 10.6: depois das primeiras falhas, só restam as de conexão barrada"""
+    lines = ["Failed password for invalid user admin from 45.33.32.156 port 58614 ssh2"] + [
+        f"drop connection #0 from [45.33.32.156]:{port} on [10.0.0.5]:22 penalty: failed authentication"
+        for port in range(58626, 58635)]
+    facts = collect_facts([{**parse_sshd_message(line), "time": n} for n, line in enumerate(lines)])
+    assert facts["falhas_de_login"] == 10 and facts["usuarios_distintos"] == 1
+    assert assess(facts).score == 70
+
+
+@pytest.mark.parametrize("reason", [
+    "past MaxStartups",  # atinge quem chegar na hora errada, não só o atacante
+    "penalty: connections without attempting authentication",  # um monitor de disponibilidade faz isso
+])
+def test_recusa_que_nao_e_por_login_nao_incrimina(reason):
+    assert parse_sshd_message(f"drop connection #1 from [45.33.32.156]:5 on [10.0.0.5]:22 {reason}") is None
 
 
 @pytest.mark.parametrize("line", [
@@ -82,3 +107,124 @@ def test_sensor_que_falha_e_reiniciado_sem_afetar_os_outros(monkeypatch):
     assert recovered.wait(5)
     monitor.stop()
     assert len(errors) == 2
+
+
+def run_sensor(sensor):
+    """Roda o sensor em uma thread e devolve uma função que o encerra e confere se parou"""
+    stop = threading.Event()
+    thread = threading.Thread(target=sensor.run, args=(stop,))
+    thread.start()
+
+    def finish():
+        stop.set()
+        thread.join(10)
+        assert not thread.is_alive()
+    return finish
+
+
+@pytest.fixture
+def ssh_sensor(monkeypatch, tmp_path):
+    """Sensor de SSH lendo de um programa que imita a saída do journalctl"""
+    script = tmp_path / "journalctl.py"
+    monkeypatch.setattr(subprocess, "Popen", REAL_POPEN)
+    monkeypatch.setattr(SSHLogSensor, "COMMAND", [sys.executable, "-u", str(script)])
+    monkeypatch.setattr(SSHLogSensor, "_check_access", staticmethod(lambda: None))
+    monkeypatch.setattr(SSHLogSensor, "_ssh_is_running", staticmethod(lambda: False))
+    received, arrived = [], threading.Semaphore(0)
+    sensor = SSHLogSensor(lambda event: (received.append(event), arrived.release()))
+
+    def write(*lines, then="import time; time.sleep(60)"):
+        script.write_text(f"print({chr(10).join(lines)!r})\n{then}\n", encoding="utf-8")
+    return sensor, write, received, arrived
+
+
+def journal(message):
+    return json.dumps({"MESSAGE": message, "__REALTIME_TIMESTAMP": "1800000000500000"})
+
+
+def test_le_o_log_do_sistema_ate_mandarem_parar(ssh_sensor):
+    sensor, write, received, arrived = ssh_sensor
+    line = "Failed password for root from 203.0.113.5 port 51234 ssh2"
+    write(journal("Server listening on :: port 22."), journal(line), journal(list(line.encode())))
+    finish = run_sensor(sensor)
+    assert arrived.acquire(timeout=10) and arrived.acquire(timeout=10)
+    finish()
+    assert [event["time"] for event in received] == [1800000000.5] * 2
+    assert sensor.status == "ativo"
+
+
+def test_linha_estranha_no_log_nao_interrompe_a_leitura(ssh_sensor):
+    sensor, write, received, arrived = ssh_sensor
+    write("", "isto não é JSON", "{}", "[]", journal(None), journal(["a", "b"]), journal([999]), journal({}),
+          journal("Failed password for root from 203.0.113.5 port 51234 ssh2"))
+    finish = run_sensor(sensor)
+    assert arrived.acquire(timeout=10)
+    finish()
+    assert len(received) == 1
+
+
+def test_leitura_interrompida_vira_erro_para_ser_reiniciada(ssh_sensor):
+    sensor, write, *_ = ssh_sensor
+    write(then="")
+    with pytest.raises(RuntimeError, match="terminou"):
+        sensor.run(threading.Event())
+
+
+@pytest.fixture
+def decoy():
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    received, arrived = [], threading.Semaphore(0)
+    sensor = DecoySensor(lambda event: (received.append(event), arrived.release()), port)
+    finish = run_sensor(sensor)
+    for _ in range(100):
+        if sensor.status.startswith("ativo"):
+            break
+        threading.Event().wait(0.02)
+    yield port, received, arrived
+    finish()
+
+
+@pytest.mark.parametrize("data, protocol", [
+    (b"SSH-2.0-Go\r\n", "ssh"), (b"GET / HTTP/1.1\r\n", "http"), (b"\x16\x03\x01\x02", "tls"),
+    (b"\x00\xff lixo", "outro"), (b"", "nenhum"),
+])
+def test_porta_isca_registra_a_visita(decoy, data, protocol):
+    port, received, arrived = decoy
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as visitor:
+        assert visitor.recv(64).startswith(b"SSH-2.0")
+        visitor.sendall(data)
+        visitor.shutdown(socket.SHUT_WR)
+        assert arrived.acquire(timeout=5)
+    assert received[0]["ip"] == "127.0.0.1" and received[0]["details"] == {"protocol": protocol}
+
+
+def test_porta_isca_registra_quem_desiste_na_hora(decoy):
+    """Varreduras costumam cortar a conexão assim que ela se completa, antes de qualquer resposta"""
+    port, received, arrived = decoy
+    for _ in range(5):
+        visitor = socket.create_connection(("127.0.0.1", port), timeout=5)
+        visitor.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # fecha com RST
+        visitor.close()
+    for _ in range(5):
+        assert arrived.acquire(timeout=5)
+    assert {event["ip"] for event in received} == {"127.0.0.1"}
+
+
+def test_porta_isca_aguenta_enxurrada(decoy):
+    """Visitantes calados ocupam todas as vagas; os seguintes são registrados do mesmo jeito"""
+    port, received, arrived = decoy
+    visitors = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(DecoySensor.MAX_VISITORS + 20)]
+    for _ in range(20):
+        assert arrived.acquire(timeout=5)
+    for visitor in visitors:
+        visitor.close()
+    for _ in range(DecoySensor.MAX_VISITORS):
+        assert arrived.acquire(timeout=5)
+    assert len(received) == len(visitors)
+
+
+def test_porta_ocupada_e_avisada():
+    with socket.create_server(("", 0), family=socket.AF_INET6, dualstack_ipv6=True) as busy:
+        with pytest.raises(OSError):
+            DecoySensor(print, busy.getsockname()[1]).run(threading.Event())

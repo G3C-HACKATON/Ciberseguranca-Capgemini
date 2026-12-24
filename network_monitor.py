@@ -1,9 +1,15 @@
 """Sensores: transformam o que acontece na máquina em eventos para o agente"""
 import hashlib
+import json
+import os
 import random
 import re
+import select
+import socket
+import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from firewall import DEMO_NETWORKS, normalize_ip
 from risk import COMMON_TARGETS
@@ -27,6 +33,12 @@ _SSHD_PATTERNS = [
 ]
 _SSHD_PATTERNS = [(kind, known, re.compile(pattern)) for kind, known, pattern in _SSHD_PATTERNS]
 
+# Desde a versão 9.8, o OpenSSH recusa por um tempo quem falha demais e só registra esta linha.
+# Sem ela, a parte mais insistente de um ataque passaria despercebida. Punições por outros motivos
+# ficam de fora: também atingem quem só verifica se o servidor está no ar.
+_SSHD_PENALTY = re.compile(r"drop connection #\d+ from \[(?P<ip>[^\]]+)\]:(?P<port>\d+) on \S+ "
+                           r"penalty: (?:failed authentication|attempted authentication by invalid user)")
+
 
 def _label_user(user, known):
     """Contas reais e alvos comuns aparecem pelo nome. O resto é texto livre do atacante e vira um código"""
@@ -37,23 +49,156 @@ def _label_user(user, known):
     return "desconhecido-" + hashlib.sha256(user.encode()).hexdigest()[:6]
 
 
+def _ssh_event(kind, match, user, known):
+    try:
+        ip = normalize_ip(match["ip"])
+    except ValueError:
+        return None
+    return {"source": "ssh", "ip": ip, "kind": kind,
+            "details": {"user": user, "known": known, "port": int(match["port"])}}
+
+
 def parse_sshd_message(message):
     """Converte uma linha de log do sshd em evento, ou devolve None se ela não interessa"""
     for kind, known, pattern in _SSHD_PATTERNS:
-        match = pattern.fullmatch(message)
-        if not match:
-            continue
-        try:
-            ip = normalize_ip(match["ip"])
-        except ValueError:
-            return None
-        return {"source": "ssh", "ip": ip, "kind": kind,
-                "details": {"user": _label_user(match["user"], known), "known": known, "port": int(match["port"])}}
+        if match := pattern.fullmatch(message):
+            return _ssh_event(kind, match, _label_user(match["user"], known), known)
+    if match := _SSHD_PENALTY.fullmatch(message):
+        return _ssh_event("conexao_recusada", match, None, None)
     return None
 
 
 def decoy_event(ip, protocol):
     return {"source": "porta-isca", "ip": normalize_ip(ip), "kind": "porta_isca", "details": {"protocol": protocol}}
+
+
+def _guess_protocol(data):
+    """Classifica o que o visitante tentou falar, sem guardar o conteúdo"""
+    if not data:
+        return "nenhum"
+    if data.startswith(b"SSH-"):
+        return "ssh"
+    if data.startswith(b"\x16\x03"):
+        return "tls"
+    if data.split(b" ")[0] in (b"GET", b"POST", b"HEAD", b"PUT", b"OPTIONS", b"CONNECT"):
+        return "http"
+    return "outro"
+
+
+class SSHLogSensor:
+    """Acompanha as tentativas de login pelo log do servidor SSH"""
+
+    name = "log do SSH"
+    UNITS = ["sshd.service", "ssh.service", "sshd@*.service", "ssh@*.service"]
+    COMMAND = ["journalctl", "--follow", "--lines=0", "--output=json", "--output-fields=MESSAGE",
+               *(f"--unit={unit}" for unit in UNITS)]
+
+    def __init__(self, emit):
+        self.status = "iniciando"
+        self._emit = emit
+
+    def run(self, stop):
+        self._check_access()
+        # Em sessão própria, um Ctrl+C no terminal não encerra a leitura antes do agente
+        process = subprocess.Popen(self.COMMAND, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+                                   start_new_session=True)
+        self.status = "ativo" if self._ssh_is_running() else "SSH desligado nesta máquina, aguardando"
+        try:
+            pending = b""
+            while not stop.is_set():
+                if not select.select([process.stdout], [], [], 1)[0]:
+                    continue
+                data = os.read(process.stdout.fileno(), 65536)
+                if not data:
+                    raise RuntimeError("a leitura do log do sistema terminou")
+                *lines, pending = (pending + data).split(b"\n")
+                for line in lines:
+                    self._read_line(line)
+        finally:
+            process.kill()
+            process.wait()
+            process.stdout.close()
+
+    @staticmethod
+    def _check_access():
+        # Todo sistema tem mensagens do processo 1. Se nada aparece, falta permissão
+        sample = subprocess.run(["journalctl", "--lines=1", "--output=cat", "--quiet", "_PID=1"],
+                                capture_output=True, timeout=30)
+        if not sample.stdout.strip():
+            raise RuntimeError("sem permissão para ler o log do sistema (grupo systemd-journal)")
+
+    @staticmethod
+    def _ssh_is_running():
+        result = subprocess.run(["systemctl", "is-active", "sshd.service", "ssh.service", "sshd.socket", "ssh.socket"],
+                                capture_output=True, text=True, timeout=30)
+        return "active" in result.stdout.split()
+
+    def _read_line(self, line):
+        try:
+            entry = json.loads(line)
+            message = entry["MESSAGE"] or ""
+            if isinstance(message, list):  # o journal entrega como bytes o texto que não é UTF-8
+                message = bytes(message).decode("utf-8", errors="replace")
+            event = parse_sshd_message(message)
+            moment = int(entry["__REALTIME_TIMESTAMP"]) / 1e6
+        except (ValueError, KeyError, TypeError):
+            return  # uma linha estranha não pode interromper a vigilância
+        if event:
+            self.status = "ativo"
+            self._emit({**event, "time": moment})
+
+
+class DecoySensor:
+    """Porta-isca: um serviço falso que ninguém legítimo tem motivo para procurar.
+
+    Só envia uma saudação, espera a reação e desliga. Como a conexão TCP precisa se completar,
+    o visitante não consegue se passar por outro IP.
+    """
+
+    name = "porta-isca"
+    BANNER = b"SSH-2.0-OpenSSH_9.6\r\n"
+    MAX_VISITORS = 50
+    PATIENCE = 3
+
+    def __init__(self, emit, port):
+        self.status = "iniciando"
+        self._emit = emit
+        self._port = port
+        self._slots = threading.Semaphore(self.MAX_VISITORS)
+
+    def run(self, stop):
+        dual_stack = socket.has_dualstack_ipv6()
+        family = socket.AF_INET6 if dual_stack else socket.AF_INET
+        with socket.create_server(("", self._port), family=family, dualstack_ipv6=dual_stack) as server, \
+                ThreadPoolExecutor(self.MAX_VISITORS, thread_name_prefix="isca") as pool:
+            server.settimeout(1)
+            self.status = f"ativo na porta {self._port}"
+            while not stop.is_set():
+                try:
+                    connection, address = server.accept()
+                except TimeoutError:
+                    continue
+                if self._slots.acquire(blocking=False):
+                    pool.submit(self._receive, connection, address[0])
+                else:  # numa enxurrada, registra a visita sem gastar tempo com ela
+                    connection.close()
+                    self._report(address[0], "nenhum")
+
+    def _receive(self, connection, ip):
+        data = b""
+        try:
+            with connection:
+                connection.settimeout(self.PATIENCE)
+                connection.sendall(self.BANNER)
+                data = connection.recv(64)
+        except OSError:
+            pass  # desligar sem responder também é uma visita
+        finally:
+            self._slots.release()
+        self._report(ip, _guess_protocol(data))
+
+    def _report(self, ip, protocol):
+        self._emit({**decoy_event(ip, protocol), "time": time.time()})
 
 
 class DemoSensor:

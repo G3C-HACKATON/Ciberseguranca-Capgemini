@@ -1,6 +1,6 @@
 # Agente Autônomo de Segurança Cibernética
 
-> **Estado atual:** em reforma. O agente já roda sozinho e responde aos ataques, mas os ataques ainda são encenados, a IA ainda não está ligada e o firewall da máquina não é alterado.
+> **Estado atual:** em reforma. O agente já roda sozinho e detecta ataques reais, mas a IA ainda não está ligada e o firewall da máquina não é alterado.
 
 ## Arquitetura
 
@@ -30,6 +30,20 @@ Para utilizar todas as funcionalidades:
 
 1. Copie `.env.example` para `.env` e preencha suas chaves de API (o `.env` não vai para o Git)
 2. Não execute como administrador: não é necessário
+
+O `MODO` no `.env` define o que é real:
+
+| `MODO` | Ataques | Bloqueio |
+|---|---|---|
+| `demo` (padrão) | encenados | simulado |
+| `observar` (só Linux) | reais | simulado: mostra o que faria |
+
+Nos modos reais, o agente acompanha as tentativas de login no SSH e abre uma **porta-isca**: um serviço falso, na porta 2222, que ninguém legítimo tem motivo para procurar. Para ler o log do sistema, o usuário precisa estar no grupo `systemd-journal` (ou `wheel`/`adm`). Para a porta-isca receber visitas de fora, libere-a no firewall da máquina:
+
+```bash
+sudo firewall-cmd --permanent --add-port=2222/tcp && sudo firewall-cmd --reload   # Fedora
+sudo ufw allow 2222/tcp                                                            # Ubuntu
+```
 
 ## Uso
 

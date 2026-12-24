@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 REAL_POPEN = subprocess.Popen  # para os poucos testes que precisam de um processo de verdade
 
 ENV_NAMES = ["OPENAI_API_KEY", "VT_API_KEY", "ABUSE_IPDB_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
-             "DISCORD_WEBHOOK", "MODO", "IPS_PROTEGIDOS", "BLOQUEAR_REDE_LOCAL"]
+             "DISCORD_WEBHOOK", "MODO", "IPS_PROTEGIDOS", "BLOQUEAR_REDE_LOCAL", "PORTA_ISCA"]
 
 
 class Clock:

@@ -114,8 +114,6 @@ class SecurityAgent:
     def handle_event(self, event):
         """Guarda o evento e avalia se ele muda o que se sabe sobre o IP"""
         ip = event["ip"]
-        if self.storage.active_block(ip):
-            return
         if len(self._recent_events(ip)) < EVENTS_PER_IP:
             self.storage.add_event(event)
         self._consider(ip)
@@ -211,7 +209,11 @@ class SecurityAgent:
             self.logger.log_activity(f"O firewall não bloqueou {ip}: {e}", "error")
             return f"falha ao bloquear: {e}"
         self.storage.add_block(ip, minutes * 60, "ativo", author, reason)
-        return f"bloqueado por {describe_minutes(minutes)}"
+        return self._describe_block(minutes)
+
+    def _describe_block(self, minutes):
+        verb = "seria bloqueado" if self.config.mode == "observar" else "bloqueado"
+        return f"{verb} por {describe_minutes(minutes)}"
 
     def block_ip(self, ip):
         """Bloqueio pedido por uma pessoa. Passa pelas mesmas proteções do bloqueio automático"""
@@ -221,7 +223,7 @@ class SecurityAgent:
             raise ProtectedIPError(f"{ip} não pode ser bloqueado: {reason}")
         self.firewall.block(ip, RULE_BLOCK_MINUTES * 60)
         self.storage.add_block(ip, RULE_BLOCK_MINUTES * 60, "ativo", "manual", "pedido pelo painel")
-        return f"{ip} bloqueado por {describe_minutes(RULE_BLOCK_MINUTES)}"
+        return f"{ip} {self._describe_block(RULE_BLOCK_MINUTES)}"
 
     def unblock_ip(self, ip):
         """Desbloqueio pedido por uma pessoa"""
