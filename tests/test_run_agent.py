@@ -1,5 +1,6 @@
 import os
 import signal
+import socket
 import sys
 import time
 import urllib.request
@@ -60,6 +61,26 @@ def test_abre_e_fecha_o_painel_junto(tmp_path):
         assert wait_for(lambda: not healthy(), 5)
     finally:
         process.kill()
+
+
+def test_conexao_real_na_porta_isca_vira_decisao(tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    process = start(tmp_path, MODO="observar", PORTA_ISCA=str(port))
+    storage = Storage(tmp_path / "dados" / "observar.db")
+    try:
+        assert wait_for(lambda: "na porta" in ((storage.get_state("agent") or {}).get("sensors", {}).get("porta-isca", "")))
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as visitor:
+            visitor.sendall(b"GET / HTTP/1.1\r\n\r\n")
+        assert wait_for(storage.recent_decisions)
+        decision = storage.recent_decisions()[0]
+        assert decision["ip"] == "127.0.0.1" and decision["action"] == "monitorar"
+        assert decision["reasons"] == ["1 contato na porta-isca"]
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(10) == 0
+    finally:
+        process.kill()
+        storage.close()
 
 
 def test_configuracao_invalida_nao_inicia(tmp_path):

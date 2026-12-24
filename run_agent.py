@@ -10,7 +10,7 @@ import time
 from config import PROJECT_DIR, Config, ConfigError
 from firewall import SimulatedFirewall
 from logger import SecurityLogger
-from network_monitor import DemoSensor, NetworkMonitor
+from network_monitor import DecoySensor, DemoSensor, NetworkMonitor, SSHLogSensor
 from notification import NotificationSystem
 from security_agent import SecurityAgent
 from storage import Storage
@@ -28,6 +28,16 @@ def is_already_running(storage):
     return bool(last and last["time"] > first["time"])
 
 
+def build_sensors(config, agent, logger):
+    """Escolhe os sensores do modo. Encenação e detecção real nunca se misturam"""
+    if config.mode == "demo":
+        return [DemoSensor(agent.submit, agent.firewall.is_blocked, logger)]
+    sensors = [SSHLogSensor(agent.submit)]
+    if config.decoy_port:
+        sensors.append(DecoySensor(agent.submit, config.decoy_port))
+    return sensors
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--painel", action="store_true", help="abre também o painel no navegador")
@@ -43,9 +53,8 @@ def main():
         sys.exit("Já existe um agente rodando neste modo.")
 
     logger = SecurityLogger(config.log_file, console=True)
-    firewall = SimulatedFirewall()
-    agent = SecurityAgent(config, logger, storage, firewall, NotificationSystem(config, storage, logger))
-    monitor = NetworkMonitor([DemoSensor(agent.submit, firewall.is_blocked, logger)], logger)
+    agent = SecurityAgent(config, logger, storage, SimulatedFirewall(), NotificationSystem(config, storage, logger))
+    monitor = NetworkMonitor(build_sensors(config, agent, logger), logger)
     agent.sensors = monitor.sensors
 
     stop = threading.Event()

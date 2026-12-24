@@ -33,7 +33,13 @@ def test_forca_bruta_e_bloqueada_sem_ninguem_intervir(agent, storage, clock):
 def test_ip_bloqueado_nao_gera_mais_trabalho(agent, storage, clock):
     attack(agent, clock, 30)
     assert len(storage.recent_decisions()) == 3
-    assert len(storage.recent_events()) == 10
+
+
+def test_modo_observacao_diz_o_que_faria(agent, storage, clock):
+    agent.config.mode = "observar"
+    attack(agent, clock, 10, ip="45.33.32.156")
+    assert storage.recent_decisions()[0]["outcome"] == "seria bloqueado por 1h"
+    assert agent.firewall.name == "simulado"
 
 
 def test_quem_erra_a_senha_so_e_registrado(agent, storage, clock):

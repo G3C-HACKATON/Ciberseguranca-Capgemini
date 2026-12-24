@@ -1,11 +1,12 @@
 import ipaddress
 import os
+import platform
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 PROJECT_DIR = Path(__file__).resolve().parent
-MODES = ("demo",)
+MODES = ("demo", "observar")
 
 # Medida de evidência: pontos somados por IP dentro da janela, em segundos.
 # Cada tabela lista (a partir de quanto, pontos), da evidência mais forte para a mais fraca.
@@ -54,6 +55,10 @@ class Config:
         if self.mode not in MODES:
             raise ConfigError(f"MODO deve ser um destes: {', '.join(MODES)}. Está como '{self.mode}'.")
 
+        if self.mode != "demo" and platform.system() != "Linux":
+            raise ConfigError(f"o modo '{self.mode}' só funciona no Linux. Neste sistema, use MODO=demo.")
+
+        self.decoy_port = self._number("PORTA_ISCA", 2222, 65535)
         self.allow_lan_block = self._flag("BLOQUEAR_REDE_LOCAL")
         self.protected_ips = [item.strip() for item in os.getenv("IPS_PROTEGIDOS", "").split(",") if item.strip()]
         for item in self.protected_ips:
@@ -63,9 +68,16 @@ class Config:
                 raise ConfigError(f"IPS_PROTEGIDOS tem um valor inválido: '{item}'.") from None
 
         folder = Path(os.getenv("PASTA_DADOS") or PROJECT_DIR)
-        # Dados encenados e reais ficam em bancos separados
-        self.database = folder / "dados" / ("demo.db" if self.mode == "demo" else "agente.db")
+        # Um banco por modo: bloqueio encenado ou simulado nunca se confunde com um real
+        self.database = folder / "dados" / f"{self.mode}.db"
         self.log_file = folder / "logs" / "agente.log"
+
+    @staticmethod
+    def _number(name, default, maximum):
+        text = (os.getenv(name) or str(default)).strip()
+        if not text.isdecimal() or int(text) > maximum:
+            raise ConfigError(f"{name} deve ser um número de 0 a {maximum}. Está como '{text}'.")
+        return int(text)
 
     @staticmethod
     def _flag(name):
