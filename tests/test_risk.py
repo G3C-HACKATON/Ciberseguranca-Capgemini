@@ -126,6 +126,8 @@ def test_ataque_misto_leva_o_nome_do_mais_grave():
     assert decide([*failures, flood(), injection("x")]).attack_type == "injeção de SQL"
     breached = [*failures, login("login_aceito", time=9), flood(), injection("x")]
     assert decide(breached).attack_type == "conta comprometida"
+    typo = [*failures[:3], login("login_aceito", time=9)]
+    assert decide([*typo, decoy()]).attack_type == "varredura"
 
 
 def test_reputacao_sozinha_nunca_chega_ao_nivel_medio():
