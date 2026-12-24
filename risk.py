@@ -241,14 +241,14 @@ def attack_type(facts: dict[str, Any]) -> AttackType:
         return "injeção de SQL"
     if facts["ips_na_mesma_enxurrada"]:
         return "negação de serviço"
-    if facts["login_aceito_apos_falhas"]:
-        return "erro de senha"
     if facts["usuarios_inexistentes"] >= 3:
         return "enumeração de usuários"
     if facts["falhas_de_login"] >= 5:
         return "força bruta"
     if facts["contatos_na_porta_isca"]:
         return "varredura"
+    if facts["login_aceito_apos_falhas"]:
+        return "erro de senha"
     return "indeterminado"
 
 
