@@ -1,28 +1,108 @@
+import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-import front
+from config import Config
+from conftest import ImmediateWorkers, MemoryLogger
+from firewall import SimulatedFirewall
+from front import plain
+from network_monitor import parse_sshd_message
+from notification import NotificationSystem
+from security_agent import SecurityAgent
+from storage import Storage
 
 MAIN = str(Path(__file__).resolve().parent.parent / "main.py")
+ATTACKER = "203.0.113.5"
 
 
 @pytest.fixture
-def panel(monkeypatch, tmp_path):
-    clock = [1e9]
-    monkeypatch.setattr(front, "time", SimpleNamespace(
-        time=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
-    monkeypatch.setattr(front.st, "rerun", lambda *a, **k: None)
-    monkeypatch.setattr("logger.SecurityLogger._setup_logging", lambda self: __import__("logging").getLogger("teste"))
-    return AppTest.from_file(MAIN, default_timeout=30)
+def panel():
+    st.cache_resource.clear()
+    yield AppTest.from_file(MAIN, default_timeout=30)
+    st.cache_resource.clear()
 
 
-def test_abre_e_simula_sem_executar_nenhum_comando(panel, commands):
-    for _ in range(20):
-        panel.run()
+@pytest.fixture
+def live_agent():
+    """Agente no mesmo banco que o painel vai abrir, já com um ataque respondido"""
+    config, logger = Config(), MemoryLogger()
+    storage = Storage(config.database)
+    agent = SecurityAgent(config, logger, storage, SimulatedFirewall(), NotificationSystem(config, storage, logger),
+                          workers=ImmediateWorkers())
+    for port in range(12):
+        agent.submit({**parse_sshd_message(f"Failed password for root from {ATTACKER} port {port} ssh2"),
+                      "time": time.time()})
+        agent.step()
+    yield agent
+    storage.close()
+
+
+def texts(elements):
+    return " | ".join(str(element.value) for element in elements)
+
+
+def test_sem_agente_o_painel_avisa_que_nada_e_monitorado(panel):
+    panel.run()
+    assert not panel.exception
+    assert "Agente parado" in texts(panel.error) and "demonstração" in texts(panel.info)
+
+
+def test_mostra_o_que_o_agente_decidiu(panel, live_agent):
+    panel.run()
     assert not panel.exception and not panel.error
-    assert "simulados" in panel.info[0].value
-    assert panel.session_state.blocked_ips
+    values = {metric.label: metric.value for metric in panel.metric}
+    assert values == {"Bloqueados agora": "1", "Em observação": "1", "Decisões em 24h": "3", "Decididas pela IA": "0%"}
+    assert "Agente ativo" in texts(panel.markdown) and "bloqueado por 1h" in texts(panel.markdown)
+    # Três decisões sobre o mesmo atacante aparecem como um cartão com a trajetória
+    assert texts(panel.markdown).count(ATTACKER) == 1
+    assert "antes: registrado → em observação" in texts(panel.caption).replace("\\", "")
+
+
+def test_o_painel_nao_age_sozinho(panel, live_agent, commands):
+    """Abrir e recarregar a página não cria eventos, decisões nem comandos"""
+    before = len(live_agent.storage.recent_events()), len(live_agent.storage.recent_decisions())
+    for _ in range(5):
+        panel.run()
+    assert (len(live_agent.storage.recent_events()), len(live_agent.storage.recent_decisions())) == before
     assert commands == []
+
+
+def test_desbloquear_pelo_painel_chega_ao_agente(panel, live_agent):
+    panel.run()
+    panel.text_input(key="manual_ip").set_value(ATTACKER).run()
+    next(button for button in panel.button if button.label == "Desbloquear").click().run()
+    assert "Aguardando" in texts(panel.info)
+    live_agent.step()
+    panel.run()
+    assert "desbloqueado" in texts(panel.success)
+    assert not live_agent.firewall.is_blocked(ATTACKER)
+
+
+def test_pedido_invalido_nem_sai_do_painel(panel, live_agent):
+    panel.run()
+    panel.text_input(key="manual_ip").set_value("1.2.3.4; reboot").run()
+    next(button for button in panel.button if button.label == "Bloquear por 1h").click().run()
+    assert live_agent.storage.pending_requests() == [] and "válido" in texts(panel.toast)
+
+
+def test_resultado_da_pesquisa_permanece_apos_atualizar(panel, live_agent):
+    panel.run()
+    panel.sidebar.text_input[0].set_value(ATTACKER)
+    next(button for button in panel.button if button.label == "Pesquisar").click().run()
+    for _ in range(3):
+        panel.run()
+        assert "reputação: **sem dados**" in texts(panel.sidebar.markdown)
+        assert "bloqueado por 1h" in texts(panel.sidebar.caption)
+
+
+def test_configuracao_errada_e_explicada(panel, monkeypatch):
+    monkeypatch.setenv("MODO", "turbo")
+    panel.run()
+    assert "MODO deve ser" in texts(panel.error)
+
+
+def test_texto_externo_nao_vira_link():
+    assert plain("[clique](http://x)") == r"\[clique\]\(http\://x\)"

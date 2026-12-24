@@ -8,13 +8,50 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+REAL_POPEN = subprocess.Popen  # para os poucos testes que precisam de um processo de verdade
+
 ENV_NAMES = ["OPENAI_API_KEY", "VT_API_KEY", "ABUSE_IPDB_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
-             "DISCORD_WEBHOOK"]
+             "DISCORD_WEBHOOK", "MODO", "IPS_PROTEGIDOS", "BLOQUEAR_REDE_LOCAL"]
+
+
+class Clock:
+    """Relógio controlado pelo teste, para não esperar prazos de verdade"""
+
+    def __init__(self):
+        self.now = 1_800_000_000.0
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+class ImmediateWorkers:
+    """Decide na hora, na mesma thread, para o teste ser previsível"""
+
+    def submit(self, function, *args):
+        function(*args)
+
+    def shutdown(self, **kwargs):
+        pass
+
+
+class MemoryLogger:
+    def __init__(self):
+        self.lines = []
+
+    def log_activity(self, message, level="info"):
+        self.lines.append((level, message))
+
+    def errors(self):
+        return [message for level, message in self.lines if level == "error"]
 
 
 @pytest.fixture(autouse=True)
-def isolated(monkeypatch):
+def isolated(monkeypatch, tmp_path):
     import config
+    monkeypatch.setenv("PASTA_DADOS", str(tmp_path))
     for name in ENV_NAMES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(config, "load_dotenv", lambda *args, **kwargs: None)
@@ -41,3 +78,28 @@ def commands(monkeypatch):
     monkeypatch.setattr(subprocess, "run", refuse)
     monkeypatch.setattr(subprocess, "Popen", refuse)
     return calls
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def storage(tmp_path, clock):
+    from storage import Storage
+    database = Storage(tmp_path / "teste.db", clock)
+    yield database
+    database.close()
+
+
+@pytest.fixture
+def agent(storage, clock):
+    """Agente completo no modo demo, com tudo local e imediato"""
+    from config import Config
+    from firewall import SimulatedFirewall
+    from notification import NotificationSystem
+    from security_agent import SecurityAgent
+    config, logger = Config(), MemoryLogger()
+    return SecurityAgent(config, logger, storage, SimulatedFirewall(clock), NotificationSystem(config, storage, logger),
+                         workers=ImmediateWorkers(), clock=clock)

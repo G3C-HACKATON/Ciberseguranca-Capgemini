@@ -1,6 +1,6 @@
 # Agente Autônomo de Segurança Cibernética
 
-> **Estado atual:** em reforma. Hoje o app funciona só como demonstração: os ataques são simulados, a IA ainda não está ligada e o firewall da máquina não é alterado.
+> **Estado atual:** em reforma. O agente já roda sozinho e responde aos ataques, mas os ataques ainda são encenados, a IA ainda não está ligada e o firewall da máquina não é alterado.
 
 ## Arquitetura
 
@@ -33,11 +33,11 @@ Para utilizar todas as funcionalidades:
 
 ## Uso
 
-Execute o aplicativo Streamlit:
-
 ```bash
-streamlit run main.py
+python run_agent.py --painel
 ```
+
+O agente funciona sozinho: o painel serve só para acompanhar, e fechá-lo não interrompe a defesa. Para rodar os dois separados, use `python run_agent.py` em um terminal e `streamlit run main.py` em outro.
 
 ## Estrutura do Projeto
 

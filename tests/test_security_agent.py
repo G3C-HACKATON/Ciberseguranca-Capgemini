@@ -1,0 +1,176 @@
+import threading
+
+import pytest
+
+import firewall
+from firewall import FirewallError
+from network_monitor import decoy_event, parse_sshd_message
+from security_agent import describe_minutes
+
+ATTACKER = "203.0.113.5"
+
+
+def attack(agent, clock, failures=1, ip=ATTACKER, user="root", pace=1):
+    for _ in range(failures):
+        clock.advance(pace)
+        attack.port += 1
+        event = parse_sshd_message(f"Failed password for {user} from {ip} port {attack.port} ssh2")
+        agent.submit({**event, "time": clock()})
+        agent.step()
+
+
+attack.port = 1000
+
+
+def test_forca_bruta_e_bloqueada_sem_ninguem_intervir(agent, storage, clock):
+    attack(agent, clock, 10)
+    assert [d["action"] for d in reversed(storage.recent_decisions())] == ["registrar", "monitorar", "bloquear"]
+    assert agent.firewall.is_blocked(ATTACKER)
+    assert storage.active_block(ATTACKER)["author"] == "regras"
+    assert agent.logger.errors() == []
+
+
+def test_ip_bloqueado_nao_gera_mais_trabalho(agent, storage, clock):
+    attack(agent, clock, 30)
+    assert len(storage.recent_decisions()) == 3
+    assert len(storage.recent_events()) == 10
+
+
+def test_quem_erra_a_senha_so_e_registrado(agent, storage, clock):
+    attack(agent, clock, 3, user="maria", pace=6)
+    assert storage.recent_decisions()[0]["action"] == "registrar"
+    assert not storage.recent_alerts() and not storage.watchlist() and not storage.active_blocks()
+
+
+def test_um_alerta_por_mudanca_de_gravidade(agent, storage, clock):
+    attack(agent, clock, 10)
+    assert len(storage.recent_alerts()) == 2  # monitorado e depois bloqueado
+    assert all("DEMONSTRAÇÃO" in alert["message"] for alert in storage.recent_alerts())
+
+
+def test_bloqueio_expira_sozinho_e_reincidente_fica_mais_tempo(agent, storage, clock):
+    attack(agent, clock, 10)
+    clock.advance(61 * 60)
+    agent.step()
+    assert not storage.active_blocks() and not agent.firewall.is_blocked(ATTACKER)
+    attack(agent, clock, 10)
+    block = storage.active_block(ATTACKER)
+    assert round((block["expires"] - block["created"]) / 3600) == 24
+
+
+def test_evidencia_antiga_deixa_de_contar(agent, storage, clock):
+    attack(agent, clock, 9, pace=200)
+    assert storage.recent_decisions()[0]["score"] == 15
+
+
+def test_monitorado_que_volta_pesa_mais(agent, storage, clock):
+    agent.submit({**decoy_event(ATTACKER, "http"), "time": clock()})
+    agent.step()
+    assert storage.recent_decisions()[0]["action"] == "monitorar"
+    clock.advance(20 * 60)
+    agent.submit({**decoy_event(ATTACKER, "http"), "time": clock()})
+    agent.step()
+    assert storage.recent_decisions()[0]["score"] == 60
+
+
+def test_falha_do_firewall_nao_vira_bloqueio(agent, storage, clock, monkeypatch):
+    def refuse(ip, seconds):
+        raise FirewallError("sem permissão")
+    monkeypatch.setattr(agent.firewall, "block", refuse)
+    attack(agent, clock, 10)
+    assert not storage.active_blocks()
+    assert "falha ao bloquear: sem permissão" in storage.recent_decisions()[0]["outcome"]
+    assert "falha ao bloquear" in storage.recent_alerts()[0]["message"]
+
+
+def test_ip_protegido_nunca_e_bloqueado(agent, storage, clock, monkeypatch):
+    monkeypatch.setattr(firewall, "default_gateways", lambda: {"192.168.0.1"})
+    attack(agent, clock, 20, ip="192.168.0.1")
+    assert not storage.active_blocks() and not agent.firewall.is_blocked("192.168.0.1")
+    assert storage.recent_decisions()[0]["action"] == "monitorar"
+    assert "roteador" in storage.recent_decisions()[0]["adjustment"]
+
+
+def test_pedidos_do_painel(agent, storage, clock):
+    attack(agent, clock, 10)
+    wanted = {
+        storage.add_request("desbloquear", ATTACKER): ("feito", "desbloqueado"),
+        storage.add_request("bloquear", "1.2.3.4; reboot"): ("recusado", "does not appear"),
+        storage.add_request("bloquear", "127.0.0.1"): ("recusado", "própria máquina"),
+        storage.add_request("bloquear", "198.51.100.9"): ("feito", "bloqueado por 1h"),
+    }
+    agent.step()
+    for request_id, (status, text) in wanted.items():
+        request = storage.request(request_id)
+        assert request["status"] == status and text in request["reply"], request
+    assert [block["ip"] for block in storage.active_blocks()] == ["198.51.100.9"]
+
+
+def test_desbloqueio_manual_perdoa_as_evidencias_anteriores(agent, storage, clock):
+    attack(agent, clock, 10)
+    agent.unblock_ip(ATTACKER)
+    attack(agent, clock, 2)
+    assert not storage.active_blocks() and len(storage.recent_decisions()) == 3
+
+
+def test_reiniciar_reaplica_os_bloqueios_que_valem(agent, storage, clock):
+    attack(agent, clock, 10)
+    agent.firewall._expires.clear()  # como depois de reiniciar a máquina
+    agent.restore_blocks()
+    assert agent.firewall.is_blocked(ATTACKER)
+    clock.advance(61 * 60)
+    assert not agent.firewall.is_blocked(ATTACKER)
+
+
+def test_erro_inesperado_na_decisao_e_registrado_e_nao_trava_o_ip(agent, storage, clock, monkeypatch):
+    original = agent._carry_out
+    monkeypatch.setattr(agent, "_carry_out", lambda *a: 1 / 0)
+    attack(agent, clock, 3)
+    assert "ZeroDivisionError" in agent.logger.errors()[0]
+    monkeypatch.setattr(agent, "_carry_out", original)
+    attack(agent, clock, 1)
+    assert storage.recent_decisions()
+
+
+def test_enxurrada_de_varias_threads_decide_uma_vez_por_nivel(storage, clock):
+    """Com threads de verdade, o mesmo nível de evidência não pode gerar decisões repetidas"""
+    from config import Config
+    from conftest import MemoryLogger
+    from firewall import SimulatedFirewall
+    from notification import NotificationSystem
+    from security_agent import SecurityAgent
+    config, logger = Config(), MemoryLogger()
+    agent = SecurityAgent(config, logger, storage, SimulatedFirewall(clock),
+                          NotificationSystem(config, storage, logger), clock=clock)
+    stop = threading.Event()
+    loop = threading.Thread(target=agent.run, args=(stop,))
+    loop.start()
+
+    def flood(ip):
+        for n in range(40):
+            agent.submit({**parse_sshd_message(f"Failed password for root from {ip} port {n + 1} ssh2"), "time": clock()})
+
+    ips = [f"198.51.100.{n}" for n in range(1, 9)]
+    floods = [threading.Thread(target=flood, args=(ip,)) for ip in ips]
+    for thread in floods:
+        thread.start()
+    for thread in floods:
+        thread.join()
+    for _ in range(200):
+        if len(storage.active_blocks()) == len(ips):
+            break
+        threading.Event().wait(0.05)
+    stop.set()
+    loop.join(10)
+
+    assert {block["ip"] for block in storage.active_blocks()} == set(ips)
+    assert logger.errors() == []
+    for ip in ips:
+        actions = [d["action"] for d in storage.recent_decisions(50, ip)]
+        assert actions.count("bloquear") == 1 and len(actions) <= 3, actions
+    assert storage.get_state("agent") is None  # ao encerrar, o painel vê o agente parado
+
+
+@pytest.mark.parametrize("minutes, text", [(5, "5 min"), (60, "1h"), (90, "1h30"), (1440, "24h"), (10080, "7 dias")])
+def test_descreve_a_duracao(minutes, text):
+    assert describe_minutes(minutes) == text
