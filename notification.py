@@ -1,97 +1,73 @@
-import json
-import streamlit as st
-from datetime import datetime
+import requests
+
+from quota import Quota
+
+REQUEST_TIMEOUT = 5
+ALERTS_PER_MINUTE = 10
+
+FAILURES = {400: "destino não encontrado", 401: "credencial recusada", 403: "sem permissão para enviar",
+            404: "credencial recusada", 429: "mensagens demais em pouco tempo"}
+
 
 class NotificationSystem:
-    """Classe para envio de notificações e alertas de segurança"""
-    
-    def __init__(self, config):
+    """Avisa sobre ameaças. Nenhum alerta pede aprovação: a resposta já foi executada"""
+
+    def __init__(self, config, storage=None, logger=None):
         self.config = config
-        self.offline_mode = True
-        # Inicializar lista de notificações na sessão
-        if "notifications" not in st.session_state:
-            st.session_state.notifications = []
-    
-    def send_telegram_alert(self, message):
-        """Simula o envio de alerta via Telegram"""
-        # Apenas simular sem fazer requisições reais
-        return True
-    
-    def send_discord_alert(self, message):
-        """Simula o envio de alerta via webhook do Discord"""
-        # Apenas simular sem fazer requisições reais
-        return True
-    
-    def notify_threat(self, ip, threat_data):
-        """Simula o envio de notificação para canais configurados"""
-        # Apenas criar a mensagem sem enviar
-        message = f"""🚨 ALERTA 🚨
-IP: {ip}
-Nível: {threat_data['level']}
-Detalhes: {', '.join(threat_data.get('details', []))}"""
-        
-        # Simular envio bem-sucedido
-        return {
-            "telegram": True,
-            "discord": True,
-            "success": True
-        }
-    
-    def send_notification(self, message, priority="normal"):
-        """Envia uma notificação com prioridade especificada
-        
-        Args:
-            message (str): Mensagem de notificação
-            priority (str): Prioridade da notificação ('alta', 'média', 'normal')
-        """
+        self.storage = storage
+        self.logger = logger
+        self._quota = Quota(ALERTS_PER_MINUTE, 60)
+
+    def notify_threat(self, ip, decision, outcome):
+        """Monta o alerta, envia aos canais configurados e registra o resultado no painel"""
+        author = "regras de reserva"
+        if decision.author == "ia":
+            author = f"IA, com {decision.confidence}% de confiança"
+        message = (f"🚨 {ip}: {decision.attack_type}\n"
+                   f"Ação: {outcome}\n"
+                   f"Decidido por: {author}\n"
+                   f"Motivo: {decision.justification}")
+        # Uma conta invadida é avisada mesmo no meio de uma enxurrada de alertas
+        urgent = decision.attack_type == "conta comprometida"
+        if self.config.mode == "demo":
+            message = "🎬 DEMONSTRAÇÃO\n" + message
+        if self.config.mode == "demo" and not self.config.demo_alerts:
+            delivery = {}
+        elif self._quota.take() or urgent:
+            delivery = self.deliver(message)
+        else:
+            delivery = {"todos": "omitido, alertas demais em pouco tempo"}
+        self.storage.add_alert(message, delivery)
+        for channel, result in delivery.items():
+            if result != "enviado":
+                self.logger.log_activity(f"Alerta sobre {ip} não entregue ({channel}): {result}", "error")
+
+    def deliver(self, message):
+        """Envia aos canais configurados no .env. Devolve, para cada um, "enviado" ou o motivo da falha"""
+        delivery = {}
+        if self.config.telegram_bot_token:
+            delivery["Telegram"] = self.send_telegram(message)
+        if self.config.discord_webhook:
+            delivery["Discord"] = self.send_discord(message)
+        return delivery
+
+    def send_telegram(self, message):
+        if not self.config.telegram_chat_id:
+            return "falta o TELEGRAM_CHAT_ID no .env"
+        return self._post(f"https://api.telegram.org/bot{self.config.telegram_bot_token}/sendMessage",
+                          {"chat_id": self.config.telegram_chat_id, "text": message})
+
+    def send_discord(self, message):
+        # Sem menções: um alerta não deve notificar o servidor inteiro
+        return self._post(self.config.discord_webhook, {"content": message, "allowed_mentions": {"parse": []}})
+
+    @staticmethod
+    def _post(url, body):
+        # O endereço contém a credencial: nenhuma mensagem de erro pode incluí-lo
         try:
-            # Criação do objeto de notificação
-            notification = {
-                "message": message,
-                "priority": priority,
-                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "read": False
-            }
-            
-            # Adicionar à lista de notificações na sessão
-            st.session_state.notifications.append(notification)
-            
-            # Registrar no console (simulação)
-            print(f"NOTIFICAÇÃO [{priority.upper()}]: {message}")
-            
-            return True
-        except Exception as e:
-            print(f"Erro ao enviar notificação: {str(e)}")
-            return False
-            
-    def get_notifications(self, limit=10, only_unread=False):
-        """Retorna as notificações mais recentes
-        
-        Args:
-            limit (int): Número máximo de notificações a retornar
-            only_unread (bool): Se True, retorna apenas notificações não lidas
-            
-        Returns:
-            list: Lista de notificações
-        """
-        if "notifications" not in st.session_state:
-            return []
-            
-        notifications = st.session_state.notifications
-        
-        if only_unread:
-            notifications = [n for n in notifications if not n["read"]]
-            
-        # Ordenar por timestamp (mais recentes primeiro) e limitar
-        return sorted(notifications, 
-                     key=lambda x: x["timestamp"], 
-                     reverse=True)[:limit]
-    
-    def mark_as_read(self, index):
-        """Marca uma notificação como lida
-        
-        Args:
-            index (int): Índice da notificação a ser marcada
-        """
-        if (0 <= index < len(st.session_state.notifications)):
-            st.session_state.notifications[index]["read"] = True 
+            response = requests.post(url, json=body, timeout=REQUEST_TIMEOUT)
+        except requests.RequestException as e:
+            return f"sem resposta ({type(e).__name__})"
+        if response.ok:
+            return "enviado"
+        return FAILURES.get(response.status_code, f"erro HTTP {response.status_code}")
