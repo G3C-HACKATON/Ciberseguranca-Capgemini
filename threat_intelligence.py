@@ -7,7 +7,7 @@ from functools import cached_property
 from typing import Literal
 
 import requests
-from pydantic import BaseModel, Field
+from pydantic import AliasPath, BaseModel, Field, ValidationError
 
 from config import HIGH_SCORE, MEDIUM_SCORE, MIN_BLOCK_MINUTES, WATCH_MINUTES
 from quota import Quota
@@ -69,6 +69,19 @@ class AIAnswer(BaseModel):
     acao: Literal[*ACTIONS]
     minutos_de_bloqueio: int = Field(description="0 se a ação não for bloquear")
     confianca: int = Field(description="Quanto você confia nesta decisão, de 0 a 100")
+
+
+class VirusTotalReport(BaseModel):
+    """O que se aproveita da resposta do VirusTotal"""
+
+    malicious: int = Field(validation_alias=AliasPath("data", "attributes", "last_analysis_stats", "malicious"))
+
+
+class AbuseIPDBReport(BaseModel):
+    """O que se aproveita da resposta do AbuseIPDB"""
+
+    abuse_confidence_score: int = Field(validation_alias=AliasPath("data", "abuseConfidenceScore"))
+    total_reports: int = Field(validation_alias=AliasPath("data", "totalReports"))
 
 
 class ThreatIntelligence:
@@ -154,7 +167,7 @@ class ThreatIntelligence:
         """Faz a chamada e mantém atualizado o estado da IA. Falhas seguidas a deixam em pausa"""
         try:
             result = request()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - seja qual for a falha, as regras de reserva assumem
             with self._lock:
                 self._ai_failure = self._explain_ai_failure(e)
                 self._ai_failures += 1
@@ -184,6 +197,8 @@ class ThreatIntelligence:
             return "demorou demais para responder"
         if isinstance(error, openai.APIConnectionError):
             return "sem conexão com a OpenAI"
+        if isinstance(error, UnicodeEncodeError):
+            return "chave com caracteres inválidos"
         return "resposta fora do formato esperado"
 
     # Reputação
@@ -202,33 +217,17 @@ class ThreatIntelligence:
 
     def check_virustotal(self, ip):
         """Consulta o VirusTotal. Em caso de falha, devolve {"error": motivo}"""
-        data = self._query(
-            ip, f"https://www.virustotal.com/api/v3/ip_addresses/{ip}", "x-apikey", self.config.vt_api_key
-        )
-        if "error" in data:
-            return data
-        stats = data.get("data", {}).get("attributes", {}).get("last_analysis_stats", {})
-        return {name: stats.get(name, 0) for name in ("malicious", "suspicious", "harmless", "undetected")}
+        url = f"https://www.virustotal.com/api/v3/ip_addresses/{ip}"
+        return self._query(ip, VirusTotalReport, url, "x-apikey", self.config.vt_api_key)
 
     def check_abuseipdb(self, ip):
         """Consulta o AbuseIPDB. Em caso de falha, devolve {"error": motivo}"""
-        data = self._query(
-            ip,
-            "https://api.abuseipdb.com/api/v2/check",
-            "Key",
-            self.config.abuse_ipdb_key,
-            {"ipAddress": ip, "maxAgeInDays": 90},
-        )
-        if "error" in data:
-            return data
-        report = data.get("data", {})
-        return {
-            "abuse_confidence_score": report.get("abuseConfidenceScore", 0),
-            "total_reports": report.get("totalReports", 0),
-            "last_reported_at": report.get("lastReportedAt"),
-        }
+        url = "https://api.abuseipdb.com/api/v2/check"
+        params = {"ipAddress": ip, "maxAgeInDays": 90}
+        return self._query(ip, AbuseIPDBReport, url, "Key", self.config.abuse_ipdb_key, params)
 
-    def _query(self, ip, url, key_header, key, params=None):
+    def _query(self, ip, report, url, key_header, key, params=None):
+        """Devolve os números descritos em report. Nada do que a fonte responda pode impedir a decisão"""
         if not ipaddress.ip_address(ip).is_global:
             return {"error": "IP da rede local ou reservado: não tem reputação pública"}
         if not key:
@@ -242,7 +241,7 @@ class ThreatIntelligence:
                 url, headers={"Accept": "application/json", key_header: key}, params=params, timeout=REQUEST_TIMEOUT
             )
             if response.status_code == 200:
-                return response.json()
+                return report.model_validate_json(response.content).model_dump()
             if response.status_code == 404:
                 return {"error": "IP desconhecido pela fonte"}
             reason = {401: "chave recusada", 403: "chave recusada", 429: "limite de consultas atingido"}.get(
@@ -250,6 +249,10 @@ class ThreatIntelligence:
             )
             wait = response.headers.get("Retry-After", "")
             seconds = int(wait) if wait.isdecimal() else seconds
+        except ValidationError:
+            return {"error": "resposta em formato inesperado"}
+        except UnicodeEncodeError:
+            return {"error": "chave com caracteres inválidos"}
         except requests.RequestException as e:
             reason = f"sem resposta ({type(e).__name__})"
         # Uma fonte fora do ar não pode atrasar cada decisão
