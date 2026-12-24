@@ -10,9 +10,17 @@ from typing import TYPE_CHECKING, Any, TypeVar
 import requests
 from pydantic import AliasPath, BaseModel, Field, SecretStr, ValidationError
 
-from config import HIGH_SCORE, MEDIUM_SCORE, MIN_BLOCK_MINUTES, WATCH_MINUTES, Config
+from config import (
+    ABUSEIPDB_POINTS,
+    HIGH_SCORE,
+    MEDIUM_SCORE,
+    MIN_BLOCK_MINUTES,
+    VIRUSTOTAL_POINTS,
+    WATCH_MINUTES,
+    Config,
+)
 from quota import Quota
-from risk import Action, AttackType, Decision
+from risk import Action, AttackType, Decision, points_for
 
 if TYPE_CHECKING:
     from langchain_openai import ChatOpenAI
@@ -22,10 +30,6 @@ T = TypeVar("T")
 HOUR = 60 * 60
 REQUEST_TIMEOUT = 5
 SILENCE_AFTER_FAILURE = 60
-
-# O AbuseIPDB recomenda agir a partir de 75% de confiança
-HIGH_ABUSE_CONFIDENCE = 75
-HIGH_VIRUSTOTAL_DETECTIONS = 3
 
 AI_TIMEOUT = 10
 AI_FAILURES_BEFORE_PAUSE = 3
@@ -289,12 +293,13 @@ class ThreatIntelligence:
 
     def analyze_threat_intelligence(self, virustotal: dict[str, Any], abuseipdb: dict[str, Any]) -> str:
         """Resume as consultas em um nível. Sem nenhuma resposta o nível é SEM DADOS, e não BAIXO"""
-        detections = virustotal.get("malicious")
-        confidence = abuseipdb.get("abuse_confidence_score")
-        if detections is None and confidence is None:
+        if "malicious" not in virustotal and "abuse_confidence_score" not in abuseipdb:
             return "SEM DADOS"
-        if (confidence or 0) >= HIGH_ABUSE_CONFIDENCE or (detections or 0) >= HIGH_VIRUSTOTAL_DETECTIONS:
+        detections = virustotal.get("malicious", 0)
+        confidence = abuseipdb.get("abuse_confidence_score", 0)
+        # É ALTO justamente o que pesa na decisão do agente
+        if points_for(ABUSEIPDB_POINTS, confidence) or points_for(VIRUSTOTAL_POINTS, detections):
             return "ALTO"
-        if (confidence or 0) >= 25 or (detections or 0) >= 1:
+        if confidence >= 25 or detections >= 1:
             return "MÉDIO"
         return "BAIXO"
