@@ -30,8 +30,8 @@ Para ver a IA decidindo, crie um `.env` a partir do `.env.example` e preencha `O
 ## Como funciona
 
 ```
-sensores → fatos em números → IA decide → travas → registra, observa ou bloqueia → painel e alertas
-                              (ou as regras de reserva)
+sensores → fatos → IA decide → travas → ação → painel e alertas
+                   (ou regras de reserva)
 ```
 
 1. **Sensores.** O agente lê no log do SSH as tentativas de login e mantém a porta-isca, na 2222, que ninguém legítimo tem motivo para procurar.
@@ -152,7 +152,12 @@ ssh -L 8501:localhost:8501 usuario@servidor
 | Soltar um IP | no painel, em "Intervenção manual" |
 | Soltar todos | `sudo venv/bin/python run_agent.py --limpar-firewall`, na pasta do agente |
 | Desligar o serviço | `sudo systemctl disable --now "agente-seguranca@$USER"` |
-| Remover tudo | solte todos, desligue o serviço e rode `sudo rm -r /opt/agente-seguranca /var/lib/agente-seguranca /etc/systemd/system/agente-seguranca@.service` |
+| Remover tudo | solte todos, desligue o serviço e rode os comandos abaixo |
+
+```bash
+sudo rm -r /opt/agente-seguranca /var/lib/agente-seguranca
+sudo rm /etc/systemd/system/agente-seguranca@.service
+```
 
 Parar o agente não solta os IPs já bloqueados: eles saem no fim do prazo ou com o comando de soltar todos.
 
@@ -173,6 +178,8 @@ python -m pytest
 ```
 
 Os testes não acessam a internet nem alteram o firewall da máquina. O bloqueio real é testado dentro de uma rede isolada, criada só para isso.
+
+O `pyproject.toml` traz as regras de estilo e de tipos. No VS Code ou no VSCodium, com as extensões Ruff e Pylance ou BasedPyright, não deve aparecer nenhum aviso.
 
 ## Estrutura do projeto
 
