@@ -55,12 +55,8 @@ class Street:
         """Tenta se conectar à casa a partir deste IP e diz se conseguiu"""
         code = "import socket, sys; socket.create_connection((sys.argv[2], int(sys.argv[3])), 0.5, (sys.argv[1], 0))"
         home = HOME6 if ":" in source else HOME
-        return (
-            subprocess.run(
-                [*self._enter, sys.executable, "-c", code, source, home, str(PORT)], stderr=subprocess.DEVNULL
-            ).returncode
-            == 0
-        )
+        command = [*self._enter, sys.executable, "-c", code, source, home, str(PORT)]
+        return subprocess.run(command, stderr=subprocess.DEVNULL, check=False).returncode == 0
 
     def close(self):
         self._process.kill()

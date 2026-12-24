@@ -93,9 +93,6 @@ class Storage:
     def events_for(self, ip, since):
         return self._rows("SELECT * FROM events WHERE ip = ? AND time > ? ORDER BY time, id", ip, since)
 
-    def recent_events(self, limit=50):
-        return self._rows("SELECT * FROM events ORDER BY id DESC LIMIT ?", limit)
-
     def events_since(self, since):
         return self._rows("SELECT time, kind FROM events WHERE time >= ? ORDER BY time", since)
 

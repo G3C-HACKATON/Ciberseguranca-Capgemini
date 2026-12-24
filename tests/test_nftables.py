@@ -12,7 +12,7 @@ ISOLATE = ["unshare", "--net", "--map-current-user", "--keep-caps"]
 
 def can_isolate():
     try:
-        return subprocess.run([*ISOLATE, "nft", "list", "ruleset"], capture_output=True).returncode == 0
+        return subprocess.run([*ISOLATE, "nft", "list", "ruleset"], capture_output=True, check=False).returncode == 0
     except OSError:
         return False
 

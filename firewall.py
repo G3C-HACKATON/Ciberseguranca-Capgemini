@@ -210,7 +210,12 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
         try:
             with self._lock:
                 result = subprocess.run(
-                    [program, "-f", "-"], input="\n".join(commands), capture_output=True, text=True, timeout=10
+                    [program, "-f", "-"],
+                    input="\n".join(commands),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,  # a recusa é tratada logo abaixo, com o motivo
                 )
         except (OSError, subprocess.TimeoutExpired) as e:
             raise FirewallError(f"o nft não respondeu ({type(e).__name__})") from e

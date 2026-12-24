@@ -1,4 +1,3 @@
-import os
 import queue
 import threading
 import time
@@ -73,7 +72,7 @@ class SecurityAgent:
             while not self._stopping:
                 try:
                     self.step(timeout=0.5)
-                except Exception as e:  # um evento problemático não pode parar a defesa
+                except Exception as e:  # noqa: BLE001 - um evento problemático não pode parar a defesa
                     self.logger.log_activity(f"Erro no ciclo do agente: {type(e).__name__}: {e}", "error")
                     time.sleep(1)
         finally:
@@ -121,8 +120,6 @@ class SecurityAgent:
             {
                 "time": self._clock(),
                 "started": self._started,
-                "pid": os.getpid(),
-                "mode": self.config.mode,
                 "firewall": self.firewall.name,
                 "sensors": {sensor.name: sensor.status for sensor in self.sensors},
                 "ai_model": self.config.ai_model,
@@ -229,7 +226,7 @@ class SecurityAgent:
             decision = self._choose(facts, assessment, 0 if protected_reason else max_block_minutes(assessment.score))
             decision = apply_guardrails(decision, assessment, protected_reason)
             self._carry_out(ip, decision, assessment, facts)
-        except Exception as e:  # sem isto, a thread engoliria o erro em silêncio
+        except Exception as e:  # noqa: BLE001 - sem isto, a thread engoliria o erro em silêncio
             self.logger.log_activity(f"Erro ao decidir sobre {ip}: {type(e).__name__}: {e}", "error")
             with self._lock:
                 self._decided.pop(ip, None)

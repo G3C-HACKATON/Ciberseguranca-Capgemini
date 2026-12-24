@@ -41,7 +41,7 @@ def sent(monkeypatch):
 
 def test_envia_aos_dois_canais_e_registra(notifier, sent, storage):
     notifier.notify_threat("45.33.32.156", BLOCK, "bloqueado por 1h")
-    (telegram, telegram_body), (discord, discord_body) = sent
+    (telegram, telegram_body), (_, discord_body) = sent
     assert telegram.startswith("https://api.telegram.org/bot") and telegram_body["chat_id"] == "42"
     assert "bloqueado por 1h" in telegram_body["text"] and "IA, com 90%" in discord_body["content"]
     assert discord_body["allowed_mentions"] == {"parse": []}, "um alerta não pode notificar o servidor inteiro"

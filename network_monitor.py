@@ -98,15 +98,15 @@ class SSHLogSensor:
     """Acompanha as tentativas de login pelo log do servidor SSH"""
 
     name = "log do SSH"
-    UNITS = ["sshd.service", "ssh.service", "sshd@*.service", "ssh@*.service"]
-    COMMAND = [
+    UNITS = ("sshd.service", "ssh.service", "sshd@*.service", "ssh@*.service")
+    COMMAND = (
         "journalctl",
         "--follow",
         "--lines=0",
         "--output=json",
         "--output-fields=MESSAGE",
         *(f"--unit={unit}" for unit in UNITS),
-    ]
+    )
 
     def __init__(self, emit):
         self.status = "iniciando"
@@ -138,20 +138,15 @@ class SSHLogSensor:
     @staticmethod
     def _check_access():
         # Todo sistema tem mensagens do processo 1. Se nada aparece, falta permissão
-        sample = subprocess.run(
-            ["journalctl", "--lines=1", "--output=cat", "--quiet", "_PID=1"], capture_output=True, timeout=30
-        )
+        command = ["journalctl", "--lines=1", "--output=cat", "--quiet", "_PID=1"]
+        sample = subprocess.run(command, capture_output=True, timeout=30, check=False)
         if not sample.stdout.strip():
             raise RuntimeError("sem permissão para ler o log do sistema (grupo systemd-journal)")
 
     @staticmethod
     def _ssh_is_running():
-        result = subprocess.run(
-            ["systemctl", "is-active", "sshd.service", "ssh.service", "sshd.socket", "ssh.socket"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        command = ["systemctl", "is-active", "sshd.service", "ssh.service", "sshd.socket", "ssh.socket"]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
         return "active" in result.stdout.split()
 
     def _read_line(self, line):
@@ -328,7 +323,7 @@ class NetworkMonitor:
         while not self._stop.is_set():
             try:
                 sensor.run(self._stop)
-            except Exception as e:  # um sensor com defeito não pode derrubar os outros
+            except Exception as e:  # noqa: BLE001 - um sensor com defeito não pode derrubar os outros
                 sensor.status = f"falhou: {e}"
                 self.logger.log_activity(
                     f"Sensor {sensor.name} falhou: {e}. Nova tentativa em {self.RETRY_SECONDS}s", "error"

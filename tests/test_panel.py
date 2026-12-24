@@ -98,10 +98,10 @@ def test_mostra_quem_decide(panel, openai, live_agent):
 
 def test_o_painel_nao_age_sozinho(panel, live_agent, commands):
     """Abrir e recarregar a página não cria eventos, decisões nem comandos"""
-    before = len(live_agent.storage.recent_events()), len(live_agent.storage.recent_decisions())
+    before = len(live_agent.storage.events_since(0)), len(live_agent.storage.recent_decisions())
     for _ in range(5):
         panel.run()
-    assert (len(live_agent.storage.recent_events()), len(live_agent.storage.recent_decisions())) == before
+    assert (len(live_agent.storage.events_since(0)), len(live_agent.storage.recent_decisions())) == before
     assert commands == []
 
 
