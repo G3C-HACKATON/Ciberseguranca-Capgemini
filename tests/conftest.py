@@ -1,4 +1,6 @@
 """Rede de segurança dos testes: nada sai para a internet, nenhum comando roda e o .env real não é lido"""
+import os
+import signal
 import socket
 import subprocess
 import sys
@@ -6,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+PROJECT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT))
 
 REAL_POPEN = subprocess.Popen  # para os poucos testes que precisam de um processo de verdade
 
@@ -78,6 +81,26 @@ def commands(monkeypatch):
     monkeypatch.setattr(subprocess, "run", refuse)
     monkeypatch.setattr(subprocess, "Popen", refuse)
     return calls
+
+
+@pytest.fixture
+def launch(tmp_path):
+    """Inicia processos de verdade. Ao fim do teste, encerra cada um com tudo o que ele tiver aberto"""
+    # Chaves vazias têm prioridade sobre o .env, então o processo não usa as reais
+    environment = {**os.environ, **dict.fromkeys(ENV_NAMES, ""), "PASTA_DADOS": str(tmp_path)}
+    processes = []
+
+    def start(*command, **variables):
+        process = REAL_POPEN(command, cwd=PROJECT, env={**environment, **variables}, start_new_session=True,
+                             stdout=(tmp_path / "saida.txt").open("w"), stderr=subprocess.STDOUT)
+        processes.append(process)
+        return process
+    yield start
+    for process in processes:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 @pytest.fixture

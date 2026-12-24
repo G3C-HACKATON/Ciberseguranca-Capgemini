@@ -1,6 +1,10 @@
 """Validação de IPs e bloqueio no firewall"""
 import ipaddress
+import math
+import shutil
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -123,6 +127,11 @@ class SimulatedFirewall:
         self._clock = clock
         self._expires = {}
 
+    def restore(self, blocks):
+        self._expires.clear()
+        for ip, seconds in blocks.items():
+            self.block(ip, seconds)
+
     def block(self, ip, seconds):
         self._expires[normalize_ip(ip)] = self._clock() + seconds
 
@@ -131,3 +140,76 @@ class SimulatedFirewall:
 
     def is_blocked(self, ip):
         return self._expires.get(normalize_ip(ip), 0) > self._clock()
+
+
+class NftFirewall:
+    """Bloqueia de verdade, com o nftables do Linux.
+
+    Usa uma tabela só do agente, sem mexer nas regras do firewalld ou do ufw. O prazo de cada bloqueio
+    fica no kernel, que libera o IP mesmo que o agente pare.
+    """
+
+    name = "nftables"
+    TABLE = "inet agente_seguranca"
+    # Enviada em toda operação: recria a tabela se outro programa a tiver apagado e não muda nada se ela existir
+    STRUCTURE = f"""
+add table {TABLE}
+add set {TABLE} bloqueados4 {{ type ipv4_addr; flags timeout; size 10000; }}
+add set {TABLE} bloqueados6 {{ type ipv6_addr; flags timeout; size 10000; }}
+add chain {TABLE} entrada {{ type filter hook prerouting priority raw; policy accept; }}
+flush chain {TABLE} entrada
+add rule {TABLE} entrada ip saddr @bloqueados4 drop
+add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
+"""
+    PROGRAM_FOLDERS = "/usr/sbin:/usr/bin:/sbin:/bin"
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    def restore(self, blocks):
+        """Deixa exatamente estes bloqueios: IP → segundos que faltam"""
+        self._run(self.STRUCTURE, f"flush set {self.TABLE} bloqueados4", f"flush set {self.TABLE} bloqueados6",
+                  *(self._element("add", ip, seconds) for ip, seconds in blocks.items()))
+
+    def block(self, ip, seconds):
+        # Em kernels antigos, adicionar de novo não renova o prazo. Remover antes funciona em todos
+        self._run(self.STRUCTURE, *self._removal(ip), self._element("add", ip, seconds))
+
+    def unblock(self, ip):
+        self._run(self.STRUCTURE, *self._removal(ip))
+
+    def is_blocked(self, ip):
+        try:
+            self._run(self._element("get", ip))
+        except FirewallError:
+            return False
+        return True
+
+    def clear(self):
+        """Apaga a tabela do agente e, com ela, todos os bloqueios"""
+        self._run(f"add table {self.TABLE}", f"delete table {self.TABLE}")
+
+    def _removal(self, ip):
+        # Remover quem não está na lista é um erro, por isso o IP é adicionado antes
+        return self._element("add", ip, 1), self._element("delete", ip)
+
+    def _element(self, verb, ip, seconds=None):
+        address = ipaddress.ip_address(normalize_ip(ip))
+        timeout = "" if seconds is None else f" timeout {max(1, math.ceil(seconds))}s"
+        return f"{verb} element {self.TABLE} bloqueados{address.version} {{ {address}{timeout} }}"
+
+    def _run(self, *commands):
+        """Executa tudo em uma única transação: ou vale inteira, ou nada muda"""
+        program = shutil.which("nft", path=self.PROGRAM_FOLDERS)
+        if not program:
+            raise FirewallError("o programa nft não está instalado")
+        try:
+            with self._lock:
+                result = subprocess.run([program, "-f", "-"], input="\n".join(commands), capture_output=True,
+                                        text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise FirewallError(f"o nft não respondeu ({type(e).__name__})") from e
+        if "Operation not permitted" in result.stderr:
+            raise FirewallError("falta a permissão de rede (CAP_NET_ADMIN)")
+        if result.returncode != 0:
+            raise FirewallError(result.stderr.strip().partition("\n")[0] or "o nft recusou a operação")

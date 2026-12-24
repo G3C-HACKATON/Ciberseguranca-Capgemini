@@ -6,7 +6,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 PROJECT_DIR = Path(__file__).resolve().parent
-MODES = ("demo", "observar")
+MODES = ("demo", "observar", "proteger")
 
 # Medida de evidência: pontos somados por IP dentro da janela, em segundos.
 # Cada tabela lista (a partir de quanto, pontos), da evidência mais forte para a mais fraca.
