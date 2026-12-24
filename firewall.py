@@ -15,8 +15,11 @@ PROGRAM_FOLDERS = "/usr/sbin:/usr/bin:/sbin:/bin"
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
-# Faixas reservadas para documentação (RFC 5737). Não pertencem a ninguém, por isso a demo as usa.
-DEMO_NETWORKS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]
+# Faixas reservadas para testes de rede (RFC 2544) e documentação (RFC 5737). Não pertencem a ninguém, por isso a demo
+# as usa
+DEMO_NETWORKS = [
+    ipaddress.ip_network(n) for n in ("198.18.0.0/15", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")
+]
 LAN_NETWORKS = [
     ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10")
 ]

@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import os
 import socket
@@ -11,6 +12,7 @@ import pytest
 
 import network_monitor
 from conftest import REAL_POPEN
+from firewall import ProtectedIPs
 from network_monitor import (
     ConnectionSensor,
     DecoySensor,
@@ -135,6 +137,13 @@ def test_todas_as_cenas_da_demo_passam_pela_leitura_real(clock, monkeypatch):
         assert len(received) > before, scene.__doc__
     kinds = {"login_falhou", "login_aceito", "porta_isca", "enxurrada", "injecao_sql"}
     assert {event["kind"] for event in received} == kinds
+
+
+def test_nao_faltam_ips_ficticios_se_a_demo_passar_o_dia_ligada():
+    strangers = DemoSensor._strangers(12_000)
+    assert len(set(strangers)) == 12_000
+    for ip in strangers[:200]:
+        assert not ipaddress.ip_address(ip).is_global and ProtectedIPs(demo=True).reason(ip) is None
 
 
 def test_a_encenacao_do_ddos_so_termina_quando_todos_sao_barrados():
