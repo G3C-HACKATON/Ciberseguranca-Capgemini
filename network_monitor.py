@@ -358,7 +358,9 @@ class DemoSensor:
 
     @staticmethod
     def _strangers(count: int) -> list[str]:
-        return [str(ip) for ip in random.sample([net[n] for net in DEMO_NETWORKS for n in range(1, 255)], count)]
+        # Só da faixa maior. Cada ciclo bloqueia uns 20 IPs por uma hora, e os das outras acabariam
+        network = DEMO_NETWORKS[0]
+        return [str(network[n]) for n in random.sample(range(1, network.num_addresses - 1), count)]
 
     @staticmethod
     def _port() -> int:
