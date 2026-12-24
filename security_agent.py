@@ -29,6 +29,7 @@ from risk import (
 )
 from storage import Storage
 from threat_intelligence import AIUnavailable, ThreatIntelligence
+from traffic import describe_syn_flood
 
 DAY = 24 * 60 * 60
 HISTORY_DAYS = 30
@@ -83,6 +84,7 @@ class SecurityAgent:
         self._verdicts: dict[AttackType, tuple[float, int, Decision | None]] = {}
         self._trials: dict[AttackType, threading.Lock] = {kind: threading.Lock() for kind in ATTACK_TYPES}
         self._distributed_alerts: dict[Action, float] = {}  # ação → quando se avisou de um ataque distribuído
+        self._syn_flood = (0.0, True)  # último SYN flood: (quando, se o Linux o continha)
         self._last_heartbeat = self._last_cleanup = self._last_purge = 0.0
         self._last_ai_check = clock()
         self._ai_problem: str | None = None
@@ -203,11 +205,27 @@ class SecurityAgent:
 
     def handle_event(self, event: dict[str, Any]) -> None:
         """Guarda o evento e avalia se ele muda o que se sabe sobre o IP"""
+        if event["kind"] == "syn_flood":
+            self._report_syn_flood(event)
+            return
         ip = event["ip"]
         # O limite é por tipo: o login que deu certo não pode ser descartado por vir depois de uma enxurrada de falhas
         if sum(known["kind"] == event["kind"] for known in self._recent_events(ip)) < EVENTS_PER_IP:
             self.storage.add_event(event)
         self._consider(ip)
+
+    def _report_syn_flood(self, event: dict[str, Any]) -> None:
+        """A origem pode ser falsa: não há quem julgar nem bloquear. O que cabe é mostrar e avisar, uma vez por ataque"""
+        self.storage.add_event(event)
+        when, was_contained = self._syn_flood
+        contained = event["details"]["contained"]
+        self._syn_flood = event["time"], contained
+        if event["time"] - when > EVIDENCE_WINDOW or (was_contained and not contained):
+            text = describe_syn_flood(**event["details"])
+            self.logger.log_activity(f"🌊 SYN flood em andamento: {text}", "warning")
+            self._workers.submit(
+                self.notifier.notify, "SYN flood", f"🚨 SYN flood em andamento\n{text}", urgent=not contained
+            )
 
     def _evidence_start(self, ip: str) -> float:
         # Um desbloqueio manual zera as evidências anteriores, senão o IP seria bloqueado de novo em seguida

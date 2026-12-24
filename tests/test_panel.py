@@ -85,6 +85,23 @@ def test_ataque_distribuido_ocupa_um_cartao_e_nao_esconde_o_outro_ataque(panel, 
     assert {metric.label: metric.value for metric in panel.metric}["Bloqueados agora"] == "16"
 
 
+def test_syn_flood_aparece_enquanto_dura(panel, live_agent):
+    def report(contained, ago):
+        details = {"rate": 8700, "contained": contained}
+        event = {"source": "trafego", "ip": "", "kind": "syn_flood", "details": details, "time": time.time() - ago}
+        live_agent.submit(event)
+        live_agent.step()
+        panel.run()
+        assert not panel.exception
+        return texts(panel.warning).replace("\\", ""), texts(panel.error).replace("\\", "")
+
+    assert report(contained=True, ago=60) == ("", ""), "um ataque que já acabou não é um aviso"
+    warning, error = report(contained=True, ago=2)
+    assert "SYN flood em andamento" in warning and "8.700 pedidos" in warning and not error
+    warning, error = report(contained=False, ago=0)
+    assert "net.ipv4.tcp_syncookies=1" in error and not warning
+
+
 def test_a_trajetoria_nao_chama_de_bloqueado_o_que_falhou(panel, live_agent, monkeypatch):
     def refuse(ip, seconds):
         raise FirewallError("sem permissão")

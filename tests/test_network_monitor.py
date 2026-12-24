@@ -23,7 +23,7 @@ from network_monitor import (
     parse_sshd_message,
 )
 from risk import assess, collect_facts
-from traffic import SiteLog
+from traffic import Service, SiteLog, SynFloodMeter
 
 
 @pytest.mark.parametrize(
@@ -120,9 +120,11 @@ def test_todas_as_cenas_da_demo_passam_pela_leitura_real(clock, monkeypatch):
     sensor = DemoSensor(received.append, lambda ip: False, type("Log", (), {"log_activity": lambda *a: None})())
     stop = type("Stop", (), {"wait": lambda self, seconds: clock.advance(seconds)})()
     monkeypatch.setattr(network_monitor, "SiteLog", lambda: SiteLog(clock))
+    monkeypatch.setattr(network_monitor, "SynFloodMeter", lambda: SynFloodMeter(clock))
     scenes = [
         sensor._distributed_flood,
         sensor._sql_injection,
+        sensor._syn_flood,
         sensor._request_flood,
         sensor._typing_mistake,
         sensor._scan,
@@ -135,7 +137,7 @@ def test_todas_as_cenas_da_demo_passam_pela_leitura_real(clock, monkeypatch):
         before = len(received)
         sensor._play(scene, stop)
         assert len(received) > before, scene.__doc__
-    kinds = {"login_falhou", "login_aceito", "porta_isca", "enxurrada", "injecao_sql"}
+    kinds = {"login_falhou", "login_aceito", "porta_isca", "enxurrada", "injecao_sql", "syn_flood"}
     assert {event["kind"] for event in received} == kinds
 
 
@@ -363,6 +365,19 @@ def test_avisa_se_nao_consegue_perceber_um_ddos(monkeypatch, program, status):
     sensor = ConnectionSensor(print, nobody)
     sensor.run(stop)
     assert sensor.status == status
+
+
+@pytest.mark.parametrize("waiting, kinds", [(0, ["syn_flood"]), (200, [])])
+def test_syn_flood_nao_se_confunde_com_um_servico_lotado(monkeypatch, clock, waiting, kinds):
+    """Com o serviço lotado, a fila dos pedidos incompletos também pode encher"""
+    received, stop, counters = [], threading.Event(), [(9000, 0), (0, 0)]
+    monkeypatch.setattr(stop, "wait", lambda seconds: clock.advance(1) or counters or stop.set())
+    monkeypatch.setattr(network_monitor, "read_services", lambda: {80: Service(waiting=waiting)})
+    monkeypatch.setattr(network_monitor, "read_syn_overflow", lambda: counters.pop())
+    monkeypatch.setattr(network_monitor, "SynFloodMeter", lambda: SynFloodMeter(clock))
+    monkeypatch.setattr(network_monitor.IdleMeter, "update", lambda self, services: Counter())
+    ConnectionSensor(received.append, nobody).run(stop)
+    assert [event["kind"] for event in received] == kinds and not counters
 
 
 @pytest.fixture

@@ -18,7 +18,7 @@ from typing import Any
 from firewall import DEMO_NETWORKS, normalize_ip, system_program
 from logger import SecurityLogger
 from risk import COMMON_TARGETS
-from traffic import FloodMeter, IdleMeter, IPFilter, SiteLog, read_services
+from traffic import FloodMeter, IdleMeter, IPFilter, SiteLog, SynFloodMeter, read_services, read_syn_overflow
 
 Emit = Callable[[dict[str, Any]], None]  # como o sensor entrega cada evento ao agente
 Scene = Iterator[tuple[float, list[dict[str, Any]]]]  # segundos de espera e os eventos que vêm depois
@@ -193,6 +193,7 @@ class ConnectionSensor:
         self._open = FloodMeter("conexoes", expected=expected)
         self._useless = FloodMeter("sem_pedido", expected=expected)
         self._idle = IdleMeter()
+        self._incomplete = SynFloodMeter()
 
     def run(self, stop: threading.Event) -> None:
         # Sem o ss, a contagem por IP continua, mas um ataque de muitos IPs passaria despercebido
@@ -202,7 +203,10 @@ class ConnectionSensor:
             crowded = [str(port) for port, service in services.items() if service.crowded]
             self.status = f"serviço lotado na porta {' e na '.join(crowded)}" if crowded else calm
             visitors: Counter[str] = sum((service.visitors for service in services.values()), Counter())
-            for event in self._open.update(visitors) + self._useless.update(self._idle.update(services)):
+            events = self._open.update(visitors) + self._useless.update(self._idle.update(services))
+            syn_flood = self._incomplete.update(*read_syn_overflow())
+            # Com o serviço lotado, a fila dos incompletos também pode encher. A causa é o ataque já percebido acima
+            for event in events if crowded else events + syn_flood:
                 self._emit({**event, "time": time.time()})
             stop.wait(self.INTERVAL)
 
@@ -325,6 +329,7 @@ class DemoSensor:
         scenes = [
             self._distributed_flood,
             self._sql_injection,
+            self._syn_flood,
             self._request_flood,
             self._typing_mistake,
             self._scan,
@@ -342,12 +347,13 @@ class DemoSensor:
 
     def _play(self, scene: Callable[[str], Scene], stop: threading.Event) -> None:
         ip = self._strangers(1)[0]
-        self._logger.log_activity(f"🎬 Encenação: {scene.__doc__} ({ip})")
+        origin = "origens falsas" if scene == self._syn_flood else ip
+        self._logger.log_activity(f"🎬 Encenação: {scene.__doc__} ({origin})")
         attackers = {ip}
         for delay, events in scene(ip):
             if stop.wait(delay):
                 return
-            attackers |= {event["ip"] for event in events}
+            attackers |= {event["ip"] for event in events if event["ip"]}
             blocked = {attacker for attacker in attackers if self._is_blocked(attacker)}
             if blocked == attackers:
                 self._logger.log_activity(f"🎬 {ip} foi barrado no meio da encenação", "success")
@@ -385,6 +391,13 @@ class DemoSensor:
             # Cada um ocupa poucas vagas, sem pedir nada. Quem já foi bloqueado não tem mais conexões abertas
             flood = {bot: random.randint(2, 4) * second for bot in bots if not self._is_blocked(bot)}
             yield 1, meter.update(flood) + self._ssh(f"Failed password for root from {ip} port {self._port()} ssh2")
+
+    def _syn_flood(self, ip: str) -> Scene:
+        """SYN flood, que o próprio Linux contém"""
+        meter, contained = SynFloodMeter(), 0
+        for _ in range(13):
+            yield 1, meter.update(contained, lost=0)
+            contained += random.randint(8000, 9000)
 
     def _request_flood(self, ip: str) -> Scene:
         """um único IP sobrecarrega o site com requisições"""

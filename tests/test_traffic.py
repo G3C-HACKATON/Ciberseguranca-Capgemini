@@ -13,7 +13,16 @@ import pytest
 
 import traffic
 from conftest import REAL_POPEN, REAL_RUN
-from traffic import FloodMeter, IdleMeter, Service, SiteLog, read_services, sql_injection_techniques
+from traffic import (
+    FloodMeter,
+    IdleMeter,
+    Service,
+    SiteLog,
+    SynFloodMeter,
+    read_services,
+    read_syn_overflow,
+    sql_injection_techniques,
+)
 
 VISITOR, OTHER, HOME = "45.33.32.156", "45.33.32.157", "45.33.32.1"
 
@@ -207,6 +216,46 @@ def test_le_o_formato_verdadeiro_do_kernel_e_do_ss(monkeypatch):
         assert IdleMeter().update({port: service, 1: Service(waiting=100)}) == {"127.0.0.2": 30}
         for connection in silent + asking:
             connection.close()
+
+
+# O kernel escreve cada assunto em duas linhas: a dos nomes e a dos valores
+NETSTAT = [
+    "TcpExt: SyncookiesSent TCPReqQFullDoCookies TCPReqQFullDrop TCPRetransFail",
+    "TcpExt: 9 8700 12 0",
+    "IpExt: InNoRoutes InTruncatedPkts",
+    "IpExt: 3 4",
+]
+
+
+@pytest.mark.parametrize("lines, expected", [(NETSTAT, (8700, 12)), (NETSTAT[2:], (0, 0)), ([], (0, 0))])
+def test_le_do_kernel_os_pedidos_que_nao_couberam_na_fila(monkeypatch, lines, expected):
+    monkeypatch.setattr(traffic, "read_lines", {"/proc/net/netstat": lines}.__getitem__)
+    assert read_syn_overflow() == expected
+
+
+def measure_syn(clock, *growth):
+    """Mede uma vez por segundo enquanto os contadores crescem. Eles já vêm altos de antes de o agente ligar"""
+    meter, contained, lost, seen = SynFloodMeter(clock), 50_000, 700, {}
+    for second, (more_contained, more_lost) in enumerate(growth):
+        for event in meter.update(contained, lost):
+            seen[second] = event["details"]
+        contained, lost = contained + more_contained, lost + more_lost
+        clock.advance(1)
+    return seen
+
+
+def test_syn_flood_e_relatado_ao_comecar_e_enquanto_continua(clock):
+    seen = measure_syn(clock, *[(8700, 0)] * 25)
+    assert seen == {second: {"rate": 8700, "contained": True} for second in (1, 11, 21)}
+
+
+def test_syn_flood_que_deixa_de_ser_contido_e_relatado_na_hora(clock):
+    seen = measure_syn(clock, *[(8700, 0)] * 5, *[(0, 1200)] * 5)
+    assert seen == {1: {"rate": 8700, "contained": True}, 6: {"rate": 1200, "contained": False}}
+
+
+def test_fila_que_enche_por_acaso_nao_e_um_syn_flood(clock):
+    assert measure_syn(clock, *[(99, 0)] * 25) == {}
 
 
 def reported(events):

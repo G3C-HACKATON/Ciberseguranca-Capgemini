@@ -24,6 +24,8 @@ DRIP = 2  # segundos. Um pedido que ainda chega em pedaços depois disto não é
 LONGEST_REQUEST = 8192  # bytes. Quem mandou mais do que isto está enviando um arquivo, o que demora mesmo
 MEMORY = 3  # minutos durante os quais se lembra de quem pediu algo
 CALM_LIMIT = 2000  # conexões. Examinar mais do que isto custa caro, e só vale a pena com o serviço lotado
+SYN_FLOOD = 100  # por segundo. Os pedidos de conexão que chegam com a fila dos incompletos já cheia
+SYN_REPORT_INTERVAL = 10  # segundos entre um relato e outro, enquanto um SYN flood continua
 # Nestes serviços é o servidor que fala primeiro (FTP, SSH, e-mail e MySQL): esperar calado é o normal
 GREETING_PORTS = {21, 22, 25, 110, 143, 587, 3306}
 
@@ -227,6 +229,55 @@ class IdleMeter:
         self._asked[-1].update(ip for ip, _ in self._asking - started.keys())
         self._started, self._asking = started, asking
         return idle
+
+
+def read_syn_overflow() -> tuple[int, int]:
+    """Pedidos de conexão que chegaram com a fila dos incompletos cheia, desde que a máquina foi ligada (Linux).
+
+    Devolve quantos o kernel conteve, com SYN cookies, e quantos perdeu, por estar com essa proteção desligada.
+    """
+    rows = [line.split() for line in read_lines("/proc/net/netstat") if line.startswith("TcpExt:")]
+    counters = dict(zip(*rows, strict=True)) if len(rows) == 2 else {}
+    return int(counters.get("TCPReqQFullDoCookies", 0)), int(counters.get("TCPReqQFullDrop", 0))
+
+
+class SynFloodMeter:
+    """Percebe um SYN flood: pedidos de conexão que nunca se completam, só para encher a fila de espera do kernel.
+
+    A origem deles pode ser falsa. Por isso não há quem bloquear, só o que avisar.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._measured: tuple[float, int, int] | None = None  # (quando, contidos, perdidos)
+        self._reported = float("-inf"), True  # último relato: (quando, se o ataque estava contido)
+
+    def update(self, contained: int, lost: int) -> list[dict[str, Any]]:
+        """Recebe os contadores do kernel, que só crescem. Relata o ataque ao começar, ao mudar e enquanto continua"""
+        now = self._clock()
+        if self._measured and now - self._measured[0] < 1:
+            return []
+        when, last_contained, last_lost = self._measured or (now - 1, contained, lost)
+        self._measured = now, contained, lost
+        rate = (contained - last_contained + lost - last_lost) / (now - when)
+        holding = lost == last_lost
+        reported, was_holding = self._reported
+        if rate < SYN_FLOOD or (holding == was_holding and now - reported < SYN_REPORT_INTERVAL):
+            return []
+        self._reported = now, holding
+        details = {"rate": round(rate), "contained": holding}
+        return [{"source": "trafego", "ip": "", "kind": "syn_flood", "details": details}]
+
+
+def describe_syn_flood(rate: int, contained: bool) -> str:
+    """Explica o ataque e, se o Linux não o estiver contendo, o que fazer"""
+    attack = f"{rate:,} pedidos de conexão incompletos por segundo.".replace(",", ".")
+    if contained:
+        return f"{attack} O Linux está contendo, com SYN cookies. Ninguém é bloqueado, porque a origem pode ser falsa."
+    return (
+        f"{attack} A proteção do Linux está desligada, e quem chega não consegue se conectar. "
+        "Para ligar: sudo sysctl -w net.ipv4.tcp_syncookies=1"
+    )
 
 
 class FloodMeter:

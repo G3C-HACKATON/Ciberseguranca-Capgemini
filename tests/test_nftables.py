@@ -18,7 +18,7 @@ def can_isolate():
 
 
 @pytest.mark.skipif(not can_isolate(), reason="precisa do nft e de permissão para criar redes isoladas")
-@pytest.mark.parametrize("scenario", ["firewall", "agent", "flood", "peak"])
+@pytest.mark.parametrize("scenario", ["firewall", "agent", "flood", "peak", "syn_flood"])
 def test_bloqueio_real_em_rede_isolada(launch, tmp_path, scenario):
     process = launch(*ISOLATE, sys.executable, "tests/isolated_network.py", scenario)
     assert process.wait(60) == 0, (tmp_path / "saida.txt").read_text()
