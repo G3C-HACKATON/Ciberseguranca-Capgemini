@@ -4,7 +4,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import Any
 
 from config import EVIDENCE_WINDOW, HIGH_SCORE, RULE_BLOCK_MINUTES, WATCH_MINUTES, Config
@@ -81,6 +81,7 @@ class SecurityAgent:
         self._waiting: Counter[tuple[str, str]] = Counter()  # (ip, tipo) → eventos na fila
         self._deciding: set[str] = set()
         self._decided: dict[str, tuple[float, int, bool, int]] = {}  # ip → (quando, *_weigh(fatos))
+        self._to_retry: dict[str, tuple[float, dict[str, Any]]] = {}  # bloqueio que falhou: ip → (quando, decisão)
         # Ataques de muitos IPs: tipo → (quando a IA julgou, pontos, decisão)
         self._verdicts: dict[AttackType, tuple[float, int, Decision | None]] = {}
         self._trials: dict[AttackType, threading.Lock] = {kind: threading.Lock() for kind in ATTACK_TYPES}
@@ -147,6 +148,7 @@ class SecurityAgent:
         if now - self._last_cleanup >= 5:
             self._last_cleanup = now
             self._expire()
+            self._retry_blocks()
         if self.threat_intel.ai_problem and now - self._last_ai_check >= AI_CHECK_INTERVAL:
             self._last_ai_check = now
             self._workers.submit(self.threat_intel.check_ai)
@@ -202,6 +204,27 @@ class SecurityAgent:
                 self._decided.pop(ip, None)  # se ele voltar, merece uma nova decisão, mesmo com a mesma evidência
             limit = self._clock() - EVIDENCE_WINDOW
             self._decided = {ip: last for ip, last in self._decided.items() if last[0] >= limit}
+
+    def _retry_blocks(self) -> None:
+        """Insiste nos bloqueios que o firewall não confirmou, enquanto a evidência vale"""
+        now = self._clock()
+        with self._lock:
+            self._to_retry = {ip: item for ip, item in self._to_retry.items() if now - item[0] <= EVIDENCE_WINDOW}
+            pending = list(self._to_retry.items())
+        for ip, (_, decision) in pending:
+            if not self.storage.active_block(ip):
+                try:
+                    self.firewall.block(ip, decision["minutes"] * 60)
+                except FirewallError:
+                    return  # ainda não voltou: tentar os outros só atrasaria a defesa
+                self.storage.add_block(
+                    ip, decision["minutes"] * 60, "ativo", decision["author"], decision["justification"]
+                )
+                outcome = self._describe_block(decision["minutes"])
+                self.storage.add_decision(**{**decision, "outcome": outcome})
+                self.logger.log_activity(f"🛡️ {ip}: {outcome}, depois de o firewall ter falhado", "warning")
+            with self._lock:
+                self._to_retry.pop(ip, None)
 
     # Detecção e decisão
 
@@ -376,21 +399,18 @@ class SecurityAgent:
         else:
             outcome = "registrado, sem ação"
 
-        self.storage.add_decision(
-            ip=ip,
-            action=decision.action,
-            minutes=decision.minutes,
-            author=decision.author,
-            confidence=decision.confidence,
-            attack_type=decision.attack_type,
-            justification=decision.justification,
-            adjustment=decision.adjustment,
-            outcome=outcome,
-            seconds=decision.seconds,
-            score=assessment.score,
-            reasons=assessment.reasons,
-            facts=facts,
-        )
+        record = {
+            **asdict(decision),
+            "ip": ip,
+            "outcome": outcome,
+            "score": assessment.score,
+            "reasons": assessment.reasons,
+            "facts": facts,
+        }
+        self.storage.add_decision(**record)
+        if decision.action == "bloquear" and not self.storage.active_block(ip):
+            with self._lock:
+                self._to_retry[ip] = self._clock(), record
         icon = {"registrar": "📝", "monitorar": "👁️", "bloquear": "🛡️"}[decision.action]
         self.logger.log_activity(
             f"{icon} {ip}: {outcome}. {decision.attack_type}, decidido por {decision.author}. {decision.justification}",
@@ -446,6 +466,8 @@ class SecurityAgent:
     def unblock_ip(self, ip: str) -> str:
         """Desbloqueio pedido por uma pessoa"""
         ip = normalize_ip(ip)
+        with self._lock:
+            self._to_retry.pop(ip, None)
         if not self.storage.active_block(ip):
             return f"{ip} não estava bloqueado"
         self.firewall.unblock(ip)
