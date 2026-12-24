@@ -1,20 +1,56 @@
 """Apuração dos fatos, medida da evidência e travas sobre cada decisão"""
+
 from dataclasses import dataclass, replace
 
 from config import (
-    ABUSEIPDB_POINTS, DECOY_CONTACT_POINTS, EVIDENCE_WINDOW, HIGH_SCORE, LOGIN_FAILURE_POINTS, MAX_BLOCK_MINUTES,
-    MEDIUM_SCORE, MIN_BLOCK_MINUTES, RULE_BLOCK_MINUTES, RULE_REPEAT_BLOCK_MINUTES, UNKNOWN_USER_POINTS,
-    VIRUSTOTAL_POINTS, WATCHED_BEFORE_POINTS,
+    ABUSEIPDB_POINTS,
+    DECOY_CONTACT_POINTS,
+    EVIDENCE_WINDOW,
+    HIGH_SCORE,
+    LOGIN_FAILURE_POINTS,
+    MAX_BLOCK_MINUTES,
+    MEDIUM_SCORE,
+    MIN_BLOCK_MINUTES,
+    RULE_BLOCK_MINUTES,
+    RULE_REPEAT_BLOCK_MINUTES,
+    UNKNOWN_USER_POINTS,
+    VIRUSTOTAL_POINTS,
+    WATCHED_BEFORE_POINTS,
 )
 
 ACTIONS = ("registrar", "monitorar", "bloquear")
-ATTACK_TYPES = ("força bruta", "enumeração de usuários", "varredura", "conta comprometida", "erro de senha",
-                "indeterminado")
+ATTACK_TYPES = (
+    "força bruta",
+    "enumeração de usuários",
+    "varredura",
+    "conta comprometida",
+    "erro de senha",
+    "indeterminado",
+)
 
 # Contas que ataques automáticos costumam tentar
 COMMON_TARGETS = {
-    "admin", "administrador", "administrator", "backup", "deploy", "ftp", "git", "guest", "mysql", "oracle", "pi",
-    "postgres", "root", "support", "suporte", "test", "teste", "ubuntu", "user", "usuario", "www-data",
+    "admin",
+    "administrador",
+    "administrator",
+    "backup",
+    "deploy",
+    "ftp",
+    "git",
+    "guest",
+    "mysql",
+    "oracle",
+    "pi",
+    "postgres",
+    "root",
+    "support",
+    "suporte",
+    "test",
+    "teste",
+    "ubuntu",
+    "user",
+    "usuario",
+    "www-data",
 }
 
 # A partir de quantas falhas um login aceito chama atenção
@@ -24,6 +60,7 @@ FAILURES_BEFORE_LOGIN = 3
 @dataclass(frozen=True)
 class Assessment:
     """Força da evidência contra um IP"""
+
     score: int
     reasons: list
 
@@ -31,6 +68,7 @@ class Assessment:
 @dataclass(frozen=True)
 class Decision:
     """O que fazer com um IP e por quê"""
+
     action: str
     minutes: int
     author: str
@@ -50,8 +88,11 @@ def collect_facts(events, local_network=False, watched_before=False, previous_bl
     failed = [e for e in events if e["kind"] == "login_falhou"]
     failed_ports = {e["details"]["port"] for e in failed}
     # Uma conexão recusada sem senha testada conta como uma tentativa; com senha testada, já foi contada acima
-    refused = {e["details"]["port"]: e for e in events
-               if e["kind"] == "conexao_recusada" and e["details"]["port"] not in failed_ports}
+    refused = {
+        e["details"]["port"]: e
+        for e in events
+        if e["kind"] == "conexao_recusada" and e["details"]["port"] not in failed_ports
+    }
     attempts = failed + list(refused.values())
     times = sorted(e["time"] for e in attempts)
     accepted = [e["time"] for e in events if e["kind"] == "login_aceito"]
@@ -67,7 +108,8 @@ def collect_facts(events, local_network=False, watched_before=False, previous_bl
         "mirou_contas_visadas": any(e["details"]["user"] in COMMON_TARGETS for e in attempts),
         "segundos_entre_tentativas": round((times[-1] - times[0]) / (len(times) - 1), 1) if len(times) > 1 else None,
         "login_aceito_apos_falhas": any(
-            sum(attempt <= login for attempt in times) >= FAILURES_BEFORE_LOGIN for login in accepted),
+            sum(attempt <= login for attempt in times) >= FAILURES_BEFORE_LOGIN for login in accepted
+        ),
         "contatos_na_porta_isca": len(decoy),
         "protocolos_na_porta_isca": sorted({e["details"]["protocol"] for e in decoy}),
         "ja_estava_em_monitoramento": watched_before,
@@ -89,12 +131,18 @@ def assess(facts):
     abuse = facts["reputacao"].get("abuseipdb_confianca") or 0
     detections = facts["reputacao"].get("virustotal_deteccoes") or 0
     evidence = [
-        (_points(LOGIN_FAILURE_POINTS, facts["falhas_de_login"]),
-         _count(facts["falhas_de_login"], "falha de login", "falhas de login")),
-        (_points(DECOY_CONTACT_POINTS, facts["contatos_na_porta_isca"]),
-         _count(facts["contatos_na_porta_isca"], "contato na porta-isca", "contatos na porta-isca")),
-        (_points(UNKNOWN_USER_POINTS, facts["usuarios_inexistentes"]),
-         _count(facts["usuarios_inexistentes"], "usuário inexistente", "usuários inexistentes")),
+        (
+            _points(LOGIN_FAILURE_POINTS, facts["falhas_de_login"]),
+            _count(facts["falhas_de_login"], "falha de login", "falhas de login"),
+        ),
+        (
+            _points(DECOY_CONTACT_POINTS, facts["contatos_na_porta_isca"]),
+            _count(facts["contatos_na_porta_isca"], "contato na porta-isca", "contatos na porta-isca"),
+        ),
+        (
+            _points(UNKNOWN_USER_POINTS, facts["usuarios_inexistentes"]),
+            _count(facts["usuarios_inexistentes"], "usuário inexistente", "usuários inexistentes"),
+        ),
         (WATCHED_BEFORE_POINTS if facts["ja_estava_em_monitoramento"] else 0, "já estava em monitoramento"),
         (_points(ABUSEIPDB_POINTS, abuse), f"AbuseIPDB: {abuse}% de confiança de abuso"),
         (_points(VIRUSTOTAL_POINTS, detections), f"VirusTotal: {_count(detections, 'detecção', 'detecções')}"),
@@ -140,8 +188,7 @@ def max_block_minutes(score):
 def apply_guardrails(decision, assessment, protected_reason=None):
     """Limites que valem para qualquer decisão, venha da IA ou das regras"""
     if decision.action == "bloquear" and protected_reason:
-        return replace(decision, action="monitorar", minutes=0,
-                       adjustment=f"não bloqueado: o IP {protected_reason}")
+        return replace(decision, action="monitorar", minutes=0, adjustment=f"não bloqueado: o IP {protected_reason}")
     if decision.action == "bloquear":
         minutes = min(max(decision.minutes, MIN_BLOCK_MINUTES), max_block_minutes(assessment.score))
         if minutes != decision.minutes:

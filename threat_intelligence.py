@@ -62,6 +62,7 @@ class AIUnavailable(RuntimeError):
 
 class AIAnswer(BaseModel):
     """Decisão sobre o IP"""
+
     # A IA preenche os campos nesta ordem: justificar antes de escolher faz a escolha partir dos fatos
     justificativa: str = Field(description="Uma ou duas frases curtas, em português simples, com os fatos que pesaram")
     tipo_de_ataque: Literal[*ATTACK_TYPES]
@@ -100,8 +101,9 @@ class ThreatIntelligence:
         """Pede a decisão à IA. Lança AIUnavailable se ela não puder responder agora"""
         if not self.config.openai_api_key or self._clock() < self._ai_paused_until or not self._ai_quota.take():
             raise AIUnavailable(self.ai_problem)
-        return self._call_ai(lambda: self._ask(
-            {"fatos": facts, "pontos_de_evidencia": score, "bloqueio_maximo_em_minutos": max_minutes}))
+        return self._call_ai(
+            lambda: self._ask({"fatos": facts, "pontos_de_evidencia": score, "bloqueio_maximo_em_minutos": max_minutes})
+        )
 
     def check_ai(self):
         """Confere a chave e o modelo sem custo, para o painel não prometer uma IA que não responde"""
@@ -114,11 +116,20 @@ class ThreatIntelligence:
     @cached_property
     def _ai(self):
         from langchain_openai import ChatOpenAI  # importar demora, e o painel não precisa da IA
-        return ChatOpenAI(model=self.config.ai_model, api_key=self.config.openai_api_key, timeout=AI_TIMEOUT,
-                          max_retries=0, reasoning_effort="low", max_completion_tokens=4000, store=False)
+
+        return ChatOpenAI(
+            model=self.config.ai_model,
+            api_key=self.config.openai_api_key,
+            timeout=AI_TIMEOUT,
+            max_retries=0,
+            reasoning_effort="low",
+            max_completion_tokens=4000,
+            store=False,
+        )
 
     def _look_up_model(self):
         import openai
+
         try:
             self._ai.root_client.models.retrieve(self.config.ai_model)
         except openai.PermissionDeniedError:
@@ -127,11 +138,16 @@ class ThreatIntelligence:
     def _ask(self, question):
         started = time.monotonic()
         answer = self._ai.with_structured_output(AIAnswer, method="json_schema", strict=True).invoke(
-            [("system", INSTRUCTIONS), ("human", json.dumps(question, ensure_ascii=False))])
+            [("system", INSTRUCTIONS), ("human", json.dumps(question, ensure_ascii=False))]
+        )
         return Decision(
-            action=answer.acao, minutes=answer.minutos_de_bloqueio if answer.acao == "bloquear" else 0, author="ia",
-            attack_type=answer.tipo_de_ataque, justification=answer.justificativa.strip()[:500],
-            confidence=min(max(answer.confianca, 0), 100), seconds=time.monotonic() - started,
+            action=answer.acao,
+            minutes=answer.minutos_de_bloqueio if answer.acao == "bloquear" else 0,
+            author="ia",
+            attack_type=answer.tipo_de_ataque,
+            justification=answer.justificativa.strip()[:500],
+            confidence=min(max(answer.confianca, 0), 100),
+            seconds=time.monotonic() - started,
         )
 
     def _call_ai(self, request):
@@ -153,12 +169,17 @@ class ThreatIntelligence:
 
     def _explain_ai_failure(self, error):
         import openai
+
         status = getattr(error, "status_code", None)
         if getattr(error, "code", None) == "insufficient_quota":
             return "sem créditos na conta da OpenAI"
         if status:
-            return {401: "chave recusada", 403: "chave sem acesso ao modelo", 429: "limite de uso da conta atingido",
-                    404: f"modelo {self.config.ai_model} não encontrado"}.get(status, f"erro HTTP {status}")
+            return {
+                401: "chave recusada",
+                403: "chave sem acesso ao modelo",
+                429: "limite de uso da conta atingido",
+                404: f"modelo {self.config.ai_model} não encontrado",
+            }.get(status, f"erro HTTP {status}")
         if isinstance(error, openai.APITimeoutError):
             return "demorou demais para responder"
         if isinstance(error, openai.APIConnectionError):
@@ -173,14 +194,17 @@ class ThreatIntelligence:
             return {}
         with ThreadPoolExecutor(2) as pool:
             virustotal, abuseipdb = pool.map(lambda check: check(ip), (self.check_virustotal, self.check_abuseipdb))
-        found = {"virustotal_deteccoes": virustotal.get("malicious"),
-                 "abuseipdb_confianca": abuseipdb.get("abuse_confidence_score")}
+        found = {
+            "virustotal_deteccoes": virustotal.get("malicious"),
+            "abuseipdb_confianca": abuseipdb.get("abuse_confidence_score"),
+        }
         return {name: value for name, value in found.items() if value is not None}
 
     def check_virustotal(self, ip):
         """Consulta o VirusTotal. Em caso de falha, devolve {"error": motivo}"""
-        data = self._query(ip, f"https://www.virustotal.com/api/v3/ip_addresses/{ip}",
-                           "x-apikey", self.config.vt_api_key)
+        data = self._query(
+            ip, f"https://www.virustotal.com/api/v3/ip_addresses/{ip}", "x-apikey", self.config.vt_api_key
+        )
         if "error" in data:
             return data
         stats = data.get("data", {}).get("attributes", {}).get("last_analysis_stats", {})
@@ -188,8 +212,13 @@ class ThreatIntelligence:
 
     def check_abuseipdb(self, ip):
         """Consulta o AbuseIPDB. Em caso de falha, devolve {"error": motivo}"""
-        data = self._query(ip, "https://api.abuseipdb.com/api/v2/check", "Key", self.config.abuse_ipdb_key,
-                           {"ipAddress": ip, "maxAgeInDays": 90})
+        data = self._query(
+            ip,
+            "https://api.abuseipdb.com/api/v2/check",
+            "Key",
+            self.config.abuse_ipdb_key,
+            {"ipAddress": ip, "maxAgeInDays": 90},
+        )
         if "error" in data:
             return data
         report = data.get("data", {})
@@ -209,14 +238,16 @@ class ThreatIntelligence:
             return {"error": reason}
         seconds = SILENCE_AFTER_FAILURE
         try:
-            response = requests.get(url, headers={"Accept": "application/json", key_header: key},
-                                    params=params, timeout=REQUEST_TIMEOUT)
+            response = requests.get(
+                url, headers={"Accept": "application/json", key_header: key}, params=params, timeout=REQUEST_TIMEOUT
+            )
             if response.status_code == 200:
                 return response.json()
             if response.status_code == 404:
                 return {"error": "IP desconhecido pela fonte"}
             reason = {401: "chave recusada", 403: "chave recusada", 429: "limite de consultas atingido"}.get(
-                response.status_code, f"erro HTTP {response.status_code}")
+                response.status_code, f"erro HTTP {response.status_code}"
+            )
             wait = response.headers.get("Retry-After", "")
             seconds = int(wait) if wait.isdecimal() else seconds
         except requests.RequestException as e:

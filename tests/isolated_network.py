@@ -2,6 +2,7 @@
 
 De um lado fica "a casa", onde o agente trabalha. Do outro, "a rua", que faz o papel da internet.
 """
+
 import os
 import socket
 import subprocess
@@ -24,15 +25,26 @@ class Street:
     """A internet de mentira, em uma segunda rede ligada à casa por um cabo virtual"""
 
     def __init__(self):
-        self._process = subprocess.Popen(["unshare", "--net", "sh", "-c", "echo pronto; exec sleep 60"],
-                                         stdout=subprocess.PIPE)
+        self._process = subprocess.Popen(
+            ["unshare", "--net", "sh", "-c", "echo pronto; exec sleep 60"], stdout=subprocess.PIPE
+        )
         self._process.stdout.readline()
-        self._run("ip link set lo up", "ip link add casa type veth peer name rua",
-                  f"ip link set rua netns {self._process.pid}", f"ip addr add {HOME}/24 dev casa",
-                  f"ip addr add {HOME6}/64 dev casa nodad", "ip link set casa up")
+        self._run(
+            "ip link set lo up",
+            "ip link add casa type veth peer name rua",
+            f"ip link set rua netns {self._process.pid}",
+            f"ip addr add {HOME}/24 dev casa",
+            f"ip addr add {HOME6}/64 dev casa nodad",
+            "ip link set casa up",
+        )
         self._enter = ["nsenter", "--net", f"--target={self._process.pid}"]
-        self._run(f"ip addr add {ATTACKER}/24 dev rua", f"ip addr add {NEIGHBOR}/24 dev rua",
-                  f"ip addr add {ATTACKER6}/64 dev rua nodad", "ip link set rua up", prefix=self._enter)
+        self._run(
+            f"ip addr add {ATTACKER}/24 dev rua",
+            f"ip addr add {NEIGHBOR}/24 dev rua",
+            f"ip addr add {ATTACKER6}/64 dev rua nodad",
+            "ip link set rua up",
+            prefix=self._enter,
+        )
 
     @staticmethod
     def _run(*commands, prefix=()):
@@ -43,8 +55,12 @@ class Street:
         """Tenta se conectar à casa a partir deste IP e diz se conseguiu"""
         code = "import socket, sys; socket.create_connection((sys.argv[2], int(sys.argv[3])), 0.5, (sys.argv[1], 0))"
         home = HOME6 if ":" in source else HOME
-        return subprocess.run([*self._enter, sys.executable, "-c", code, source, home, str(PORT)],
-                              stderr=subprocess.DEVNULL).returncode == 0
+        return (
+            subprocess.run(
+                [*self._enter, sys.executable, "-c", code, source, home, str(PORT)], stderr=subprocess.DEVNULL
+            ).returncode
+            == 0
+        )
 
     def close(self):
         self._process.kill()

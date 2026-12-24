@@ -13,8 +13,13 @@ SECRETS = ("123456:TOKEN-SECRETO", "webhook-secreto")
 
 @pytest.fixture
 def notifier(storage):
-    config = SimpleNamespace(mode="proteger", demo_alerts=False, telegram_bot_token=SECRETS[0], telegram_chat_id="42",
-                             discord_webhook=f"https://discord.com/api/webhooks/1/{SECRETS[1]}")
+    config = SimpleNamespace(
+        mode="proteger",
+        demo_alerts=False,
+        telegram_bot_token=SECRETS[0],
+        telegram_chat_id="42",
+        discord_webhook=f"https://discord.com/api/webhooks/1/{SECRETS[1]}",
+    )
     return NotificationSystem(config, storage, MemoryLogger())
 
 
@@ -28,6 +33,7 @@ def sent(monkeypatch):
         if isinstance(sent.status, Exception):
             raise sent.status
         return SimpleNamespace(ok=sent.status < 400, status_code=sent.status)
+
     sent.status = 200
     monkeypatch.setattr(requests, "post", post)
     return messages
@@ -42,10 +48,18 @@ def test_envia_aos_dois_canais_e_registra(notifier, sent, storage):
     assert storage.recent_alerts()[0]["delivery"] == {"Telegram": "enviado", "Discord": "enviado"}
 
 
-@pytest.mark.parametrize("status, reason", [
-    (401, "credencial recusada"), (429, "mensagens demais"), (502, "erro HTTP 502"),
-    (requests.ConnectionError(f"falha em https://api.telegram.org/bot{SECRETS[0]}/ e {SECRETS[1]}"), "sem resposta"),
-])
+@pytest.mark.parametrize(
+    "status, reason",
+    [
+        (401, "credencial recusada"),
+        (429, "mensagens demais"),
+        (502, "erro HTTP 502"),
+        (
+            requests.ConnectionError(f"falha em https://api.telegram.org/bot{SECRETS[0]}/ e {SECRETS[1]}"),
+            "sem resposta",
+        ),
+    ],
+)
 def test_falha_no_envio_e_visivel_e_nao_expoe_a_credencial(notifier, sent, storage, status, reason):
     globals()["sent"].status = status
     notifier.notify_threat("45.33.32.156", BLOCK, "bloqueado por 1h")

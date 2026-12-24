@@ -17,8 +17,10 @@ AGENT_TIMEOUT = 10
 
 MODES = {
     "demo": (st.info, "**Modo demonstração.** Os ataques são encenados e o firewall desta máquina não é alterado."),
-    "observar": (st.warning, "**Modo observação.** Os sensores são reais, mas nada é bloqueado: o painel mostra o que "
-                             "o agente faria."),
+    "observar": (
+        st.warning,
+        "**Modo observação.** Os sensores são reais, mas nada é bloqueado: o painel mostra o que o agente faria.",
+    ),
     "proteger": (st.success, "**Modo proteção.** Os sensores e os bloqueios são reais."),
 }
 # O \ufe0f pede o emoji colorido: a fonte do Streamlit tem um desenho próprio, minúsculo, para estes dois
@@ -90,8 +92,10 @@ class SecurityUI:
             if state["ai_problem"]:
                 decider = f"⚙️ regras de reserva, pois a IA está indisponível ({state['ai_problem']})"
             sensors = ", ".join(f"{name} ({status})" for name, status in state["sensors"].items())
-            st.markdown(f"🟢 **Agente ativo** {ago(time.time() - state['started'])} · Quem decide: {plain(decider)} · "
-                        f"Firewall: {plain(state['firewall'])} · Sensores: {plain(sensors)}")
+            st.markdown(
+                f"🟢 **Agente ativo** {ago(time.time() - state['started'])} · Quem decide: {plain(decider)} · "
+                f"Firewall: {plain(state['firewall'])} · Sensores: {plain(sensors)}"
+            )
         else:
             st.error("**Agente parado.** Nada está sendo monitorado. Inicie com `python run_agent.py`.")
 
@@ -102,8 +106,12 @@ class SecurityUI:
         columns[0].metric(f"{self.blocked_label} agora", len(self.storage.active_blocks()), border=True)
         columns[1].metric("Em observação", len(self.storage.watchlist()), border=True)
         columns[2].metric("Decisões em 24h", total, border=True)
-        columns[3].metric("Decididas pela IA", f"{by_ai / total:.0%}" if total else "–", border=True,
-                          help="As demais foram decididas pelas regras de reserva, usadas quando a IA não responde.")
+        columns[3].metric(
+            "Decididas pela IA",
+            f"{by_ai / total:.0%}" if total else "–",
+            border=True,
+            help="As demais foram decididas pelas regras de reserva, usadas quando a IA não responde.",
+        )
 
         st.subheader("Decisões do agente")
         recent = self.storage.latest_by_ip(5)
@@ -115,13 +123,16 @@ class SecurityUI:
     def _render_decision(self, decision):
         """Um cartão por IP: a decisão atual, o porquê e como ela evoluiu"""
         # Do resultado "bloqueado por 1h" ou "falha ao bloquear: motivo" fica só o começo
-        earlier = [re.split(" por |[,:]", item["outcome"])[0]
-                   for item in reversed(self.storage.recent_decisions(5, decision["ip"]))
-                   if decision["time"] - EVIDENCE_WINDOW < item["time"] and item["id"] < decision["id"]]
+        earlier = [
+            re.split(" por |[,:]", item["outcome"])[0]
+            for item in reversed(self.storage.recent_decisions(5, decision["ip"]))
+            if decision["time"] - EVIDENCE_WINDOW < item["time"] and item["id"] < decision["id"]
+        ]
         with st.container(border=True, gap="xsmall"):
             with st.container(horizontal=True, horizontal_alignment="distribute"):
-                st.markdown(f"{ICONS[decision['action']]} **{decision['ip']}** · {plain(decision['outcome'])}",
-                            width="content")
+                st.markdown(
+                    f"{ICONS[decision['action']]} **{decision['ip']}** · {plain(decision['outcome'])}", width="content"
+                )
                 st.markdown(AUTHORS[decision["author"]], width="content")
             st.markdown(plain(decision["justification"]))
             notes = [ago(time.time() - decision["time"]), decision["attack_type"]]
@@ -145,8 +156,7 @@ class SecurityUI:
         if not table[[name for name, *_ in SERIES]].to_numpy().any():
             st.caption("Nenhum evento na última hora.")
             return
-        st.plotly_chart(self._activity_chart(table), width="stretch", key="activity",
-                        config={"displayModeBar": False})
+        st.plotly_chart(self._activity_chart(table), width="stretch", key="activity", config={"displayModeBar": False})
         with st.expander("Ver em tabela"):
             busy = table[table.drop(columns="Horário").sum(axis=1) > 0]
             st.dataframe(busy.assign(Horário=busy["Horário"].dt.strftime("%H:%M")), hide_index=True, width="stretch")
@@ -171,12 +181,23 @@ class SecurityUI:
         dark = getattr(st.context.theme, "type", None) == "dark"
         figure = go.Figure()
         for name, _, light_color, dark_color in SERIES:
-            figure.add_bar(name=name, x=table["Horário"], y=table[name], hovertemplate="%{y}",
-                           marker={"color": dark_color if dark else light_color,
-                                   # Vão da cor do fundo entre os segmentos empilhados
-                                   "line": {"width": 1, "color": "#171614" if dark else "#ffffff"}})
+            figure.add_bar(
+                name=name,
+                x=table["Horário"],
+                y=table[name],
+                hovertemplate="%{y}",
+                marker={
+                    "color": dark_color if dark else light_color,
+                    # Vão da cor do fundo entre os segmentos empilhados
+                    "line": {"width": 1, "color": "#171614" if dark else "#ffffff"},
+                },
+            )
         figure.update_layout(
-            barmode="stack", bargap=0.35, barcornerradius=4, hovermode="x unified", height=280,
+            barmode="stack",
+            bargap=0.35,
+            barcornerradius=4,
+            hovermode="x unified",
+            height=280,
             margin={"l": 0, "r": 0, "t": 8, "b": 0},
             legend={"orientation": "h", "y": 1.02, "yanchor": "bottom", "x": 0, "traceorder": "normal"},
         )
@@ -188,30 +209,65 @@ class SecurityUI:
     def _render_details(self):
         """Listas completas, para quem quiser se aprofundar"""
         blocked, watched, history, alerts, log = st.tabs(
-            [self.blocked_label, "Em observação", "Histórico de decisões", "Alertas", "Log"])
+            [self.blocked_label, "Em observação", "Histórico de decisões", "Alertas", "Log"]
+        )
         now = time.time()
         with blocked:
-            self._render_table([{
-                "IP": block["ip"], "Desde": clock(block["created"]),
-                "Libera em": describe_minutes(math.ceil((block["expires"] - now) / 60)),
-                "Decidido por": AUTHORS[block["author"]], "Motivo": block["reason"],
-            } for block in self.storage.active_blocks()], "Nenhum IP bloqueado agora.")
+            self._render_table(
+                [
+                    {
+                        "IP": block["ip"],
+                        "Desde": clock(block["created"]),
+                        "Libera em": describe_minutes(math.ceil((block["expires"] - now) / 60)),
+                        "Decidido por": AUTHORS[block["author"]],
+                        "Motivo": block["reason"],
+                    }
+                    for block in self.storage.active_blocks()
+                ],
+                "Nenhum IP bloqueado agora.",
+            )
         with watched:
-            self._render_table([{
-                "IP": item["ip"], "Desde": clock(item["since"]),
-                "Termina em": describe_minutes(math.ceil((item["until"] - now) / 60)), "Motivo": item["reason"],
-            } for item in self.storage.watchlist()], "Nenhum IP em observação.")
+            self._render_table(
+                [
+                    {
+                        "IP": item["ip"],
+                        "Desde": clock(item["since"]),
+                        "Termina em": describe_minutes(math.ceil((item["until"] - now) / 60)),
+                        "Motivo": item["reason"],
+                    }
+                    for item in self.storage.watchlist()
+                ],
+                "Nenhum IP em observação.",
+            )
         with history:
-            self._render_table([{
-                "Horário": clock(item["time"]), "IP": item["ip"], "Resultado": item["outcome"],
-                "Tipo": item["attack_type"], "Decidido por": AUTHORS[item["author"]],
-                "Justificativa": item["justification"], "Trava": item["adjustment"],
-            } for item in self.storage.recent_decisions(100)], "Nenhuma decisão ainda.")
+            self._render_table(
+                [
+                    {
+                        "Horário": clock(item["time"]),
+                        "IP": item["ip"],
+                        "Resultado": item["outcome"],
+                        "Tipo": item["attack_type"],
+                        "Decidido por": AUTHORS[item["author"]],
+                        "Justificativa": item["justification"],
+                        "Trava": item["adjustment"],
+                    }
+                    for item in self.storage.recent_decisions(100)
+                ],
+                "Nenhuma decisão ainda.",
+            )
         with alerts:
-            self._render_table([{
-                "Horário": clock(item["time"]), "Mensagem": item["message"],
-                "Envio": ", ".join(f"{name}: {result}" for name, result in item["delivery"].items()) or "só no painel",
-            } for item in self.storage.recent_alerts(50)], "Nenhum alerta ainda.")
+            self._render_table(
+                [
+                    {
+                        "Horário": clock(item["time"]),
+                        "Mensagem": item["message"],
+                        "Envio": ", ".join(f"{name}: {result}" for name, result in item["delivery"].items())
+                        or "só no painel",
+                    }
+                    for item in self.storage.recent_alerts(50)
+                ],
+                "Nenhum alerta ainda.",
+            )
         with log:
             st.code("\n".join(read_recent_logs(self.config.log_file)) or "Log vazio.", language=None)
 
@@ -231,8 +287,11 @@ class SecurityUI:
             if st.form_submit_button("Pesquisar", width="stretch"):
                 try:
                     ip = normalize_ip(text)
-                    st.session_state.search_result = {"ip": ip, "virustotal": self.threat_intel.check_virustotal(ip),
-                                               "abuseipdb": self.threat_intel.check_abuseipdb(ip)}
+                    st.session_state.search_result = {
+                        "ip": ip,
+                        "virustotal": self.threat_intel.check_virustotal(ip),
+                        "abuseipdb": self.threat_intel.check_abuseipdb(ip),
+                    }
                 except ValueError:
                     st.session_state.search_result = None
                     st.error("Digite um endereço IP válido.")
@@ -243,12 +302,19 @@ class SecurityUI:
         level = self.threat_intel.analyze_threat_intelligence(virustotal, abuseipdb)
         st.markdown(f"**{ip}** · reputação: **{level.lower()}**")
         st.caption("VirusTotal: " + virustotal.get("error", f"{virustotal.get('malicious')} detecções maliciosas"))
-        st.caption("AbuseIPDB: " + abuseipdb.get(
-            "error", f"{abuseipdb.get('abuse_confidence_score')}% de confiança de abuso, "
-                     f"{abuseipdb.get('total_reports')} relatos"))
+        st.caption(
+            "AbuseIPDB: "
+            + abuseipdb.get(
+                "error",
+                f"{abuseipdb.get('abuse_confidence_score')}% de confiança de abuso, "
+                f"{abuseipdb.get('total_reports')} relatos",
+            )
+        )
         known = self.storage.recent_decisions(1, ip)
-        st.caption("Neste agente: " + (f"{plain(known[0]['outcome'])} em {clock(known[0]['time'])}" if known
-                                       else "nunca avaliado"))
+        st.caption(
+            "Neste agente: "
+            + (f"{plain(known[0]['outcome'])} em {clock(known[0]['time'])}" if known else "nunca avaliado")
+        )
 
     def _render_manual_control(self):
         with st.expander("Intervenção manual (opcional)"):
@@ -256,8 +322,14 @@ class SecurityUI:
             text = st.text_input("IP", key="manual_ip")
             offline = self._agent_state() is None
             for action, label in (("bloquear", "Bloquear por 1h"), ("desbloquear", "Desbloquear")):
-                st.button(label, width="stretch", disabled=offline, on_click=self._ask_agent, args=(action, text),
-                          help="O agente está parado." if offline else None)
+                st.button(
+                    label,
+                    width="stretch",
+                    disabled=offline,
+                    on_click=self._ask_agent,
+                    args=(action, text),
+                    help="O agente está parado." if offline else None,
+                )
             self._render_reply()
 
     def _ask_agent(self, action, text):

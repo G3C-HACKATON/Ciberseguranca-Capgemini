@@ -1,4 +1,5 @@
 """Agente autônomo de segurança. Roda sozinho, com ou sem o painel aberto"""
+
 import argparse
 import os
 import signal
@@ -57,14 +58,17 @@ def check_keys():
     """Usa cada serviço do .env uma vez, de verdade, para conferir as chaves sem esperar um ataque"""
     config = Config()
     intel = ThreatIntelligence(config)
-    brute_force = [{"kind": "login_falhou", "time": n, "details": {"user": "root", "known": True, "port": n}}
-                   for n in range(12)]
+    brute_force = [
+        {"kind": "login_falhou", "time": n, "details": {"user": "root", "known": True, "port": n}} for n in range(12)
+    ]
     facts = collect_facts(brute_force)
     score = assess(facts).score
     try:
         decision = intel.decide(facts, score, max_block_minutes(score))
-        print(f"IA ({config.ai_model}): ok, decidiu {decision.action} em {decision.seconds:.1f} s. "
-              f"{decision.justification}")
+        print(
+            f"IA ({config.ai_model}): ok, decidiu {decision.action} em {decision.seconds:.1f} s. "
+            f"{decision.justification}"
+        )
     except AIUnavailable as e:
         print(f"IA ({config.ai_model}): {e}")
     for name, check in (("VirusTotal", intel.check_virustotal), ("AbuseIPDB", intel.check_abuseipdb)):
@@ -103,8 +107,9 @@ def start(with_panel):
 
     logger = SecurityLogger(config.log_file, console=True)
     firewall = NftFirewall() if config.mode == "proteger" else SimulatedFirewall()
-    agent = SecurityAgent(config, logger, storage, firewall, NotificationSystem(config, storage, logger),
-                          ThreatIntelligence(config))
+    agent = SecurityAgent(
+        config, logger, storage, firewall, NotificationSystem(config, storage, logger), ThreatIntelligence(config)
+    )
     agent.restore_blocks()
     monitor = NetworkMonitor(build_sensors(config, agent, logger), logger)
     agent.sensors = monitor.sensors
@@ -114,8 +119,11 @@ def start(with_panel):
 
     panel = None
     if with_panel:
-        panel = subprocess.Popen([sys.executable, "-m", "streamlit", "run", "main.py"], cwd=PROJECT_DIR,
-                                 env={**os.environ, "MODO": config.mode})
+        panel = subprocess.Popen(
+            [sys.executable, "-m", "streamlit", "run", "main.py"],
+            cwd=PROJECT_DIR,
+            env={**os.environ, "MODO": config.mode},
+        )
     monitor.start()
     try:
         agent.run()

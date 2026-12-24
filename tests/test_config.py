@@ -8,11 +8,16 @@ def test_padrao_e_a_demonstracao():
     assert config.mode == "demo" and config.database.name == "demo.db"
 
 
-@pytest.mark.parametrize("name, value, message", [
-    ("MODO", "turbo", "MODO"), ("IPS_PROTEGIDOS", "45.33.32.156, roteador", "'roteador'"),
-    ("BLOQUEAR_REDE_LOCAL", "talvez", "'sim' ou 'nao'"), ("PORTA_ISCA", "70000", "PORTA_ISCA"),
-    ("PORTA_ISCA", "ssh", "PORTA_ISCA"),
-])
+@pytest.mark.parametrize(
+    "name, value, message",
+    [
+        ("MODO", "turbo", "MODO"),
+        ("IPS_PROTEGIDOS", "45.33.32.156, roteador", "'roteador'"),
+        ("BLOQUEAR_REDE_LOCAL", "talvez", "'sim' ou 'nao'"),
+        ("PORTA_ISCA", "70000", "PORTA_ISCA"),
+        ("PORTA_ISCA", "ssh", "PORTA_ISCA"),
+    ],
+)
 def test_valor_errado_e_explicado(monkeypatch, name, value, message):
     monkeypatch.setenv(name, value)
     with pytest.raises(ConfigError, match=message):

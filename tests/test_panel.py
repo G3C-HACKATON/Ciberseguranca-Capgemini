@@ -31,11 +31,19 @@ def live_agent():
     """Agente no mesmo banco que o painel vai abrir, já com um ataque respondido"""
     config, logger = Config(), MemoryLogger()
     storage = Storage(config.database)
-    agent = SecurityAgent(config, logger, storage, SimulatedFirewall(), NotificationSystem(config, storage, logger),
-                          ThreatIntelligence(config), workers=ImmediateWorkers())
+    agent = SecurityAgent(
+        config,
+        logger,
+        storage,
+        SimulatedFirewall(),
+        NotificationSystem(config, storage, logger),
+        ThreatIntelligence(config),
+        workers=ImmediateWorkers(),
+    )
     for port in range(12):
-        agent.submit({**parse_sshd_message(f"Failed password for root from {ATTACKER} port {port} ssh2"),
-                      "time": time.time()})
+        agent.submit(
+            {**parse_sshd_message(f"Failed password for root from {ATTACKER} port {port} ssh2"), "time": time.time()}
+        )
         agent.step()
     yield agent
     storage.close()
@@ -65,11 +73,13 @@ def test_mostra_o_que_o_agente_decidiu(panel, live_agent):
 def test_a_trajetoria_nao_chama_de_bloqueado_o_que_falhou(panel, live_agent, monkeypatch):
     def refuse(ip, seconds):
         raise FirewallError("sem permissão")
+
     live_agent.unblock_ip(ATTACKER)
     monkeypatch.setattr(live_agent.firewall, "block", refuse)
     for port in range(100, 120):
-        live_agent.submit({**parse_sshd_message(f"Failed password for root from {ATTACKER} port {port} ssh2"),
-                           "time": time.time()})
+        live_agent.submit(
+            {**parse_sshd_message(f"Failed password for root from {ATTACKER} port {port} ssh2"), "time": time.time()}
+        )
         live_agent.step()
     panel.run()
     caption = texts(panel.caption).replace("\\", "")

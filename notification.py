@@ -5,8 +5,13 @@ from quota import Quota
 REQUEST_TIMEOUT = 5
 ALERTS_PER_MINUTE = 10
 
-FAILURES = {400: "destino não encontrado", 401: "credencial recusada", 403: "sem permissão para enviar",
-            404: "credencial recusada", 429: "mensagens demais em pouco tempo"}
+FAILURES = {
+    400: "destino não encontrado",
+    401: "credencial recusada",
+    403: "sem permissão para enviar",
+    404: "credencial recusada",
+    429: "mensagens demais em pouco tempo",
+}
 
 
 class NotificationSystem:
@@ -23,10 +28,12 @@ class NotificationSystem:
         author = "regras de reserva"
         if decision.author == "ia":
             author = f"IA, com {decision.confidence}% de confiança"
-        message = (f"🚨 {ip}: {decision.attack_type}\n"
-                   f"Ação: {outcome}\n"
-                   f"Decidido por: {author}\n"
-                   f"Motivo: {decision.justification}")
+        message = (
+            f"🚨 {ip}: {decision.attack_type}\n"
+            f"Ação: {outcome}\n"
+            f"Decidido por: {author}\n"
+            f"Motivo: {decision.justification}"
+        )
         # Uma conta invadida é avisada mesmo no meio de uma enxurrada de alertas
         urgent = decision.attack_type == "conta comprometida"
         if self.config.mode == "demo":
@@ -54,8 +61,10 @@ class NotificationSystem:
     def send_telegram(self, message):
         if not self.config.telegram_chat_id:
             return "falta o TELEGRAM_CHAT_ID no .env"
-        return self._post(f"https://api.telegram.org/bot{self.config.telegram_bot_token}/sendMessage",
-                          {"chat_id": self.config.telegram_chat_id, "text": message})
+        return self._post(
+            f"https://api.telegram.org/bot{self.config.telegram_bot_token}/sendMessage",
+            {"chat_id": self.config.telegram_chat_id, "text": message},
+        )
 
     def send_discord(self, message):
         # Sem menções: um alerta não deve notificar o servidor inteiro

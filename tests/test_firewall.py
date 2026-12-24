@@ -4,20 +4,33 @@ import firewall
 from firewall import ProtectedIPs, SimulatedFirewall, normalize_ip
 
 
-@pytest.mark.parametrize("text", [
-    "1.2.3.4; rm -rf /", "$(reboot)", "1.2.3.4 -j ACCEPT", "13.32.24", "999.1.1.1", "", "exemplo.com", "1.2.3.4/0",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1.2.3.4; rm -rf /",
+        "$(reboot)",
+        "1.2.3.4 -j ACCEPT",
+        "13.32.24",
+        "999.1.1.1",
+        "",
+        "exemplo.com",
+        "1.2.3.4/0",
+    ],
+)
 def test_recusa_o_que_nao_e_ip(text):
     with pytest.raises(ValueError):
         normalize_ip(text)
 
 
-@pytest.mark.parametrize("text, expected", [
-    (" 45.33.32.156 ", "45.33.32.156"),
-    ("::ffff:45.33.32.156", "45.33.32.156"),  # como um IPv4 chega em um socket IPv6
-    ("fe80::1%eth0", "fe80::1"),
-    ("2001:DB8:0::1", "2001:db8::1"),
-])
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (" 45.33.32.156 ", "45.33.32.156"),
+        ("::ffff:45.33.32.156", "45.33.32.156"),  # como um IPv4 chega em um socket IPv6
+        ("fe80::1%eth0", "fe80::1"),
+        ("2001:DB8:0::1", "2001:db8::1"),
+    ],
+)
 def test_normaliza_formas_equivalentes(text, expected):
     assert normalize_ip(text) == expected
 
@@ -29,10 +42,23 @@ def infrastructure(monkeypatch):
     monkeypatch.setattr(firewall, "dns_servers", lambda: {"9.9.9.9"})
 
 
-@pytest.mark.parametrize("ip", [
-    "127.0.0.1", "::1", "192.168.0.77", "10.0.0.5", "169.254.1.1", "224.0.0.1", "0.0.0.0", "fe80::1",
-    "203.0.113.7", "45.33.32.1", "45.33.32.254", "9.9.9.9",
-])
+@pytest.mark.parametrize(
+    "ip",
+    [
+        "127.0.0.1",
+        "::1",
+        "192.168.0.77",
+        "10.0.0.5",
+        "169.254.1.1",
+        "224.0.0.1",
+        "0.0.0.0",
+        "fe80::1",
+        "203.0.113.7",
+        "45.33.32.1",
+        "45.33.32.254",
+        "9.9.9.9",
+    ],
+)
 def test_protege_a_propria_infraestrutura(infrastructure, ip):
     assert ProtectedIPs().reason(ip)
 

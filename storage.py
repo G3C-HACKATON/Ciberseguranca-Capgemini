@@ -1,4 +1,5 @@
 """Estado do agente em SQLite. O agente escreve; o painel lê e deixa pedidos"""
+
 import json
 import sqlite3
 import threading
@@ -110,13 +111,17 @@ class Storage:
 
     def latest_by_ip(self, limit=5):
         """A decisão mais recente de cada um dos últimos IPs avaliados"""
-        return self._rows("SELECT * FROM decisions WHERE id IN (SELECT MAX(id) FROM decisions GROUP BY ip "
-                          "ORDER BY MAX(id) DESC LIMIT ?) ORDER BY id DESC", limit)
+        return self._rows(
+            "SELECT * FROM decisions WHERE id IN (SELECT MAX(id) FROM decisions GROUP BY ip "
+            "ORDER BY MAX(id) DESC LIMIT ?) ORDER BY id DESC",
+            limit,
+        )
 
     def count_decisions(self, since):
         """Conta as decisões por ação e autor"""
-        return self._rows("SELECT action, author, COUNT(*) AS total FROM decisions WHERE time >= ? "
-                          "GROUP BY action, author", since)
+        return self._rows(
+            "SELECT action, author, COUNT(*) AS total FROM decisions WHERE time >= ? GROUP BY action, author", since
+        )
 
     # Bloqueios
 
@@ -126,20 +131,30 @@ class Storage:
         with self._lock:
             if status == "ativo":
                 self.end_block(ip, "substituido")
-            return self._insert("blocks", ip=ip, created=now, expires=now + seconds, status=status,
-                                author=author, reason=reason)
+            return self._insert(
+                "blocks", ip=ip, created=now, expires=now + seconds, status=status, author=author, reason=reason
+            )
 
     def active_blocks(self):
-        return self._rows("SELECT * FROM blocks WHERE status = 'ativo' AND expires > ? ORDER BY created DESC",
-                          self._clock())
+        return self._rows(
+            "SELECT * FROM blocks WHERE status = 'ativo' AND expires > ? ORDER BY created DESC", self._clock()
+        )
 
     def active_block(self, ip):
-        return next(iter(self._rows("SELECT * FROM blocks WHERE ip = ? AND status = 'ativo' AND expires > ?",
-                                    ip, self._clock())), None)
+        return next(
+            iter(
+                self._rows("SELECT * FROM blocks WHERE ip = ? AND status = 'ativo' AND expires > ?", ip, self._clock())
+            ),
+            None,
+        )
 
     def end_block(self, ip, status):
-        self._execute("UPDATE blocks SET status = ?, expires = MIN(expires, ?) WHERE ip = ? AND status = 'ativo'",
-                      status, self._clock(), ip)
+        self._execute(
+            "UPDATE blocks SET status = ?, expires = MIN(expires, ?) WHERE ip = ? AND status = 'ativo'",
+            status,
+            self._clock(),
+            ip,
+        )
 
     def last_unblock(self, ip):
         """Quando alguém desbloqueou o IP pela última vez, ou 0 se nunca aconteceu"""
@@ -156,8 +171,11 @@ class Storage:
 
     def count_blocks(self, ip, since):
         """Quantas vezes o IP já foi bloqueado. Prazos substituídos contam como um só bloqueio"""
-        return self._rows("SELECT COUNT(*) AS total FROM blocks WHERE ip = ? AND created >= ? "
-                          "AND status IN ('ativo', 'expirado')", ip, since)[0]["total"]
+        return self._rows(
+            "SELECT COUNT(*) AS total FROM blocks WHERE ip = ? AND created >= ? AND status IN ('ativo', 'expirado')",
+            ip,
+            since,
+        )[0]["total"]
 
     # Monitoramento
 
@@ -165,9 +183,14 @@ class Storage:
         """Coloca o IP em observação ou renova o prazo, mantendo a data de início"""
         now = self._clock()
         self._execute("DELETE FROM watchlist WHERE ip = ? AND until <= ?", ip, now)
-        self._execute("INSERT INTO watchlist (ip, since, until, reason) VALUES (?, ?, ?, ?) "
-                      "ON CONFLICT (ip) DO UPDATE SET until = excluded.until, reason = excluded.reason",
-                      ip, now, now + seconds, reason)
+        self._execute(
+            "INSERT INTO watchlist (ip, since, until, reason) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (ip) DO UPDATE SET until = excluded.until, reason = excluded.reason",
+            ip,
+            now,
+            now + seconds,
+            reason,
+        )
 
     def watched(self, ip):
         return next(iter(self._rows("SELECT * FROM watchlist WHERE ip = ? AND until > ?", ip, self._clock())), None)
@@ -183,8 +206,9 @@ class Storage:
 
     def reputation(self, ip):
         """O que as fontes externas disseram sobre o IP nas últimas 24h, ou None"""
-        rows = self._rows("SELECT data FROM reputation WHERE ip = ? AND time > ?",
-                          ip, self._clock() - REPUTATION_LIFETIME)
+        rows = self._rows(
+            "SELECT data FROM reputation WHERE ip = ? AND time > ?", ip, self._clock() - REPUTATION_LIFETIME
+        )
         return rows[0]["data"] if rows else None
 
     # Pedidos feitos pelo painel
@@ -212,8 +236,11 @@ class Storage:
     # Estado geral
 
     def set_state(self, key, value):
-        self._execute("INSERT INTO state (key, value) VALUES (?, ?) "
-                      "ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, json.dumps(value))
+        self._execute(
+            "INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            key,
+            json.dumps(value),
+        )
 
     def get_state(self, key):
         rows = self._rows("SELECT value FROM state WHERE key = ?", key)
@@ -221,6 +248,13 @@ class Storage:
 
     def purge(self, before):
         """Apaga o histórico antigo para o banco não crescer sem limite"""
-        for table, column in (("events", "time"), ("decisions", "time"), ("alerts", "time"), ("requests", "time"),
-                              ("reputation", "time"), ("blocks", "expires"), ("watchlist", "until")):
+        for table, column in (
+            ("events", "time"),
+            ("decisions", "time"),
+            ("alerts", "time"),
+            ("requests", "time"),
+            ("reputation", "time"),
+            ("blocks", "expires"),
+            ("watchlist", "until"),
+        ):
             self._execute(f"DELETE FROM {table} WHERE {column} < ?", before)
