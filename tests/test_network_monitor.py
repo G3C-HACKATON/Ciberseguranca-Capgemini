@@ -102,7 +102,7 @@ def test_nome_livre_vira_codigo():
     assert event["details"]["user"].startswith("desconhecido-") and "senha" not in str(event)
 
 
-def test_todas_as_cenas_da_demo_passam_pela_leitura_real(monkeypatch):
+def test_todas_as_cenas_da_demo_passam_pela_leitura_real():
     received = []
     sensor = DemoSensor(received.append, lambda ip: False, type("Log", (), {"log_activity": lambda *a: None})())
     stop = type("Stop", (), {"wait": lambda self, seconds: False})()
@@ -275,6 +275,5 @@ def test_porta_isca_aguenta_enxurrada(decoy):
 
 
 def test_porta_ocupada_e_avisada():
-    with socket.create_server(("", 0), family=socket.AF_INET6, dualstack_ipv6=True) as busy:
-        with pytest.raises(OSError):
-            DecoySensor(print, busy.getsockname()[1]).run(threading.Event())
+    with socket.create_server(("", 0), family=socket.AF_INET6, dualstack_ipv6=True) as busy, pytest.raises(OSError):
+        DecoySensor(print, busy.getsockname()[1]).run(threading.Event())

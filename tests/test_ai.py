@@ -29,7 +29,7 @@ def test_a_ia_decide_e_o_agente_executa(openai, agent, strong_attack, storage):
     assert "IA, com 93% de confiança" in storage.recent_alerts()[0]["message"]
 
 
-def test_a_ia_nao_recebe_nada_escrito_pelo_atacante(openai, agent, storage, clock):
+def test_a_ia_nao_recebe_nada_escrito_pelo_atacante(openai, agent, clock):
     """É o que impede alguém de dar ordens à IA pelo log, e de expor IPs e usuários a terceiros"""
     openai.answer["acao"] = "monitorar"
     for port in range(5):
@@ -41,7 +41,7 @@ def test_a_ia_nao_recebe_nada_escrito_pelo_atacante(openai, agent, storage, cloc
     assert ATTACKER not in sent and "ignore-tudo" not in sent and "desconhecido-" not in sent
 
 
-def test_formato_do_pedido(openai, agent, attack):
+def test_formato_do_pedido(openai, attack):
     attack(3)
     request = openai.requests[0]
     schema = request["response_format"]["json_schema"]
@@ -72,7 +72,7 @@ def test_evidencia_fraca_limita_o_bloqueio_a_uma_hora(openai, attack, storage):
     assert storage.recent_decisions()[0]["outcome"] == "bloqueado por 1h"
 
 
-def test_a_ia_nao_consegue_bloquear_quem_e_protegido(openai, agent, attack, storage):
+def test_a_ia_nao_consegue_bloquear_quem_e_protegido(openai, attack, storage):
     attack(10, ip="192.168.0.77")
     assert openai.question()["bloqueio_maximo_em_minutos"] == 0
     assert not storage.active_blocks() and "rede local" in storage.recent_decisions()[0]["adjustment"]
@@ -141,7 +141,7 @@ def test_ataque_de_muitos_ips_nao_espera_pela_ia(openai, agent, attack, storage)
     assert openai.requests == [] and storage.recent_decisions()[0]["author"] == "regras"
 
 
-def test_ataque_que_insiste_e_reavaliado(openai, agent, attack, storage):
+def test_ataque_que_insiste_e_reavaliado(openai, agent, attack):
     """A pontuação já está no máximo, mas o ataque dobrou: a IA precisa ver de novo"""
     openai.answer["acao"] = "monitorar"
     attack(19)
