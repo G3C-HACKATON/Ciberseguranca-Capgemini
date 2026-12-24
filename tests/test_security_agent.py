@@ -3,6 +3,7 @@ import threading
 import pytest
 
 import firewall
+import security_agent
 from conftest import ATTACKER
 from firewall import FirewallError
 from network_monitor import decoy_event, parse_sshd_message
@@ -81,6 +82,17 @@ def test_ip_protegido_nunca_e_bloqueado(agent, storage, attack, monkeypatch):
     assert not storage.active_blocks() and not agent.firewall.is_blocked("192.168.0.1")
     assert storage.recent_decisions()[0]["action"] == "monitorar"
     assert "roteador" in storage.recent_decisions()[0]["adjustment"]
+
+
+def test_invasao_depois_de_uma_enxurrada_de_falhas_nao_passa_despercebida(agent, storage, clock, attack, monkeypatch):
+    """O limite de eventos guardados por IP não pode descartar justamente o login que deu certo"""
+    monkeypatch.setattr(security_agent, "EVENTS_PER_IP", 20)
+    attack(30, ip="192.168.0.77")  # da rede local, então não é bloqueado e continua tentando
+    event = parse_sshd_message("Accepted password for root from 192.168.0.77 port 999 ssh2")
+    agent.submit({**event, "time": clock()})
+    agent.step()
+    assert storage.recent_decisions()[0]["attack_type"] == "conta comprometida"
+    assert "conta comprometida" in storage.recent_alerts()[0]["message"]
 
 
 def test_pedidos_do_painel(agent, storage, attack):

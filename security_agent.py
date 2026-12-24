@@ -130,6 +130,8 @@ class SecurityAgent:
     def _expire(self):
         for ip in self.storage.expire_blocks():
             self.logger.log_activity(f"🔓 {ip} liberado: o prazo do bloqueio terminou")
+            with self._lock:
+                self._decided.pop(ip, None)  # se ele voltar, merece uma nova decisão, mesmo com a mesma evidência
             try:
                 self.firewall.unblock(ip)  # o prazo no kernel para de correr enquanto a máquina está suspensa
             except FirewallError as e:
@@ -143,7 +145,8 @@ class SecurityAgent:
     def handle_event(self, event):
         """Guarda o evento e avalia se ele muda o que se sabe sobre o IP"""
         ip = event["ip"]
-        if len(self._recent_events(ip)) < EVENTS_PER_IP:
+        # O limite é por tipo: o login que deu certo não pode ser descartado por vir depois de uma enxurrada de falhas
+        if sum(known["kind"] == event["kind"] for known in self._recent_events(ip)) < EVENTS_PER_IP:
             self.storage.add_event(event)
         self._consider(ip)
 

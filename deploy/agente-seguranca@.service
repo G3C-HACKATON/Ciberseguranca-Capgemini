@@ -13,6 +13,8 @@ Environment=PASTA_DADOS=/var/lib/agente-seguranca
 ExecStart=/opt/agente-seguranca/venv/bin/python run_agent.py
 Restart=always
 RestartSec=10
+# Só o agente recebe o pedido para parar. Ele mesmo encerra a leitura do log
+KillMode=mixed
 
 # As únicas permissões além das de um usuário comum: alterar o firewall e ler o log do SSH
 AmbientCapabilities=CAP_NET_ADMIN

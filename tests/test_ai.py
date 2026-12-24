@@ -4,8 +4,10 @@ import json
 import pytest
 
 import threat_intelligence
+from config import Config
 from conftest import ATTACKER
 from network_monitor import parse_sshd_message
+from threat_intelligence import AIUnavailable, ThreatIntelligence
 
 
 @pytest.fixture
@@ -141,6 +143,28 @@ def test_ataque_que_insiste_e_reavaliado(openai, agent, attack, storage):
     attack(1)
     assert len(openai.requests) == asked + 1 and openai.question()["fatos"]["falhas_de_login"] == 20
     assert agent.firewall.is_blocked(ATTACKER)
+
+
+def test_quem_volta_apos_um_bloqueio_curto_e_reavaliado_na_hora(openai, agent, attack, storage, clock):
+    openai.answer["minutos_de_bloqueio"] = 5
+    attack(3)
+    assert storage.recent_decisions()[0]["outcome"] == "bloqueado por 5 min"
+    clock.advance(5 * 60 + 1)
+    agent.step()
+    asked = len(openai.requests)
+    attack(1)
+    assert len(openai.requests) == asked + 1 and openai.question()["fatos"]["bloqueios_nos_ultimos_30_dias"] == 1
+    assert agent.firewall.is_blocked(ATTACKER)
+
+
+def test_ia_desligada_nao_e_consultada(monkeypatch, openai):
+    monkeypatch.setenv("IA_MAX_POR_HORA", "0")
+    openai.failure = (401, "invalid_api_key")
+    intel = ThreatIntelligence(Config())
+    intel.check_ai()
+    with pytest.raises(AIUnavailable, match="desligada no .env"):
+        intel.decide({}, 15, 60)
+    assert intel._ai_failure is None, "qualquer contato teria deixado a recusa anotada"
 
 
 def test_chave_ruim_aparece_antes_do_primeiro_ataque(openai, agent, storage):

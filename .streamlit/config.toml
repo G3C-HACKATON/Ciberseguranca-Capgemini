@@ -1,6 +1,8 @@
 [server]
 # Só esta máquina acessa o painel. O padrão do Streamlit é abrir para toda a rede, sem senha.
 address = "localhost"
+# Na primeira vez, o Streamlit pararia no terminal para pedir um e-mail, e o painel não abriria.
+showEmailPrompt = false
 
 [browser]
 gatherUsageStats = false
