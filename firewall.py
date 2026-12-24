@@ -7,7 +7,11 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable, Iterable
 from pathlib import Path
+
+Address = ipaddress.IPv4Address | ipaddress.IPv6Address
+Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 # Faixas reservadas para documentação (RFC 5737). Não pertencem a ninguém, por isso a demo as usa.
 DEMO_NETWORKS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]
@@ -24,32 +28,32 @@ class ProtectedIPError(ValueError):
     """O IP faz parte da própria infraestrutura e não pode ser bloqueado"""
 
 
-def normalize_ip(text):
+def normalize_ip(text: str) -> str:
     """Valida o texto e devolve o IP em forma canônica. Lança ValueError se não for um IP"""
-    address = ipaddress.ip_address(str(text).strip().partition("%")[0])
+    address = ipaddress.ip_address(text.strip().partition("%")[0])
     return str(getattr(address, "ipv4_mapped", None) or address)
 
 
-def _in_any(address, networks):
+def _in_any(address: Address, networks: Iterable[Network]) -> bool:
     return any(address in network for network in networks)
 
 
-def is_local_network(ip):
+def is_local_network(ip: str) -> bool:
     """Diz se o IP é da rede local ou da própria máquina, e não da internet"""
     address = ipaddress.ip_address(ip)
     return address.is_loopback or _in_any(address, LAN_NETWORKS)
 
 
-def _read_lines(path):
+def _read_lines(path: str) -> list[str]:
     try:
         return Path(path).read_text().splitlines()
     except OSError:
         return []
 
 
-def local_addresses():
+def local_addresses() -> set[str]:
     """Endereços de todas as interfaces desta máquina (Linux)"""
-    found = set()
+    found: set[str] = set()
     current = None
     for line in _read_lines("/proc/net/fib_trie"):
         if "|--" in line:
@@ -61,9 +65,9 @@ def local_addresses():
     return found
 
 
-def default_gateways():
+def default_gateways() -> set[str]:
     """Roteadores por onde esta máquina sai para a rede (Linux)"""
-    found = set()
+    found: set[str] = set()
     for line in _read_lines("/proc/net/route")[1:]:
         fields = line.split()
         if len(fields) > 2 and fields[1] == "00000000" and fields[2] != "00000000":
@@ -75,9 +79,9 @@ def default_gateways():
     return found
 
 
-def dns_servers():
+def dns_servers() -> set[str]:
     """Servidores DNS em uso, incluindo os reais por trás do systemd-resolved"""
-    found = set()
+    found: set[str] = set()
     for path in ("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"):
         for line in _read_lines(path):
             fields = line.split()
@@ -92,12 +96,12 @@ def dns_servers():
 class ProtectedIPs:
     """Endereços que o agente nunca bloqueia, seja qual for a decisão"""
 
-    def __init__(self, extra=(), allow_lan=False, demo=False):
+    def __init__(self, extra: Iterable[str] = (), allow_lan: bool = False, demo: bool = False) -> None:
         self._extra = [ipaddress.ip_network(item, strict=False) for item in extra]
         self._allow_lan = allow_lan
         self._demo = demo
 
-    def reason(self, ip):
+    def reason(self, ip: str) -> str | None:
         """Explica por que o IP é protegido, ou devolve None se ele puder ser bloqueado"""
         address = ipaddress.ip_address(normalize_ip(ip))
         if self._demo and _in_any(address, DEMO_NETWORKS):
@@ -123,22 +127,22 @@ class SimulatedFirewall:
 
     name = "simulado"
 
-    def __init__(self, clock=time.time):
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
         self._clock = clock
-        self._expires = {}
+        self._expires: dict[str, float] = {}
 
-    def restore(self, blocks):
+    def restore(self, blocks: dict[str, float]) -> None:
         self._expires.clear()
         for ip, seconds in blocks.items():
             self.block(ip, seconds)
 
-    def block(self, ip, seconds):
+    def block(self, ip: str, seconds: float) -> None:
         self._expires[normalize_ip(ip)] = self._clock() + seconds
 
-    def unblock(self, ip):
+    def unblock(self, ip: str) -> None:
         self._expires.pop(normalize_ip(ip), None)
 
-    def is_blocked(self, ip):
+    def is_blocked(self, ip: str) -> bool:
         return self._expires.get(normalize_ip(ip), 0) > self._clock()
 
 
@@ -163,10 +167,10 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
 """
     PROGRAM_FOLDERS = "/usr/sbin:/usr/bin:/sbin:/bin"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._lock = threading.Lock()
 
-    def restore(self, blocks):
+    def restore(self, blocks: dict[str, float]) -> None:
         """Deixa exatamente estes bloqueios: IP → segundos que faltam"""
         self._run(
             self.STRUCTURE,
@@ -175,34 +179,34 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
             *(self._element("add", ip, seconds) for ip, seconds in blocks.items()),
         )
 
-    def block(self, ip, seconds):
+    def block(self, ip: str, seconds: float) -> None:
         # Em kernels antigos, adicionar de novo não renova o prazo. Remover antes funciona em todos
         self._run(self.STRUCTURE, *self._removal(ip), self._element("add", ip, seconds))
 
-    def unblock(self, ip):
+    def unblock(self, ip: str) -> None:
         self._run(self.STRUCTURE, *self._removal(ip))
 
-    def is_blocked(self, ip):
+    def is_blocked(self, ip: str) -> bool:
         try:
             self._run(self._element("get", ip))
         except FirewallError:
             return False
         return True
 
-    def clear(self):
+    def clear(self) -> None:
         """Apaga a tabela do agente e, com ela, todos os bloqueios"""
         self._run(f"add table {self.TABLE}", f"delete table {self.TABLE}")
 
-    def _removal(self, ip):
+    def _removal(self, ip: str) -> tuple[str, str]:
         # Remover quem não está na lista é um erro, por isso o IP é adicionado antes
         return self._element("add", ip, 1), self._element("delete", ip)
 
-    def _element(self, verb, ip, seconds=None):
+    def _element(self, verb: str, ip: str, seconds: float | None = None) -> str:
         address = ipaddress.ip_address(normalize_ip(ip))
         timeout = "" if seconds is None else f" timeout {max(1, math.ceil(seconds))}s"
         return f"{verb} element {self.TABLE} bloqueados{address.version} {{ {address}{timeout} }}"
 
-    def _run(self, *commands):
+    def _run(self, *commands: str) -> None:
         """Executa tudo em uma única transação: ou vale inteira, ou nada muda"""
         program = shutil.which("nft", path=self.PROGRAM_FOLDERS)
         if not program:
@@ -223,3 +227,6 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
             raise FirewallError("falta a permissão de rede (CAP_NET_ADMIN)")
         if result.returncode != 0:
             raise FirewallError(result.stderr.strip().partition("\n")[0] or "o nft recusou a operação")
+
+
+Firewall = SimulatedFirewall | NftFirewall

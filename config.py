@@ -35,12 +35,12 @@ class ConfigError(ValueError):
 class Config:
     """Classe para gerenciar todas as configurações do sistema"""
 
-    def __init__(self, mode=None):
+    def __init__(self, mode: str | None = None) -> None:
         load_dotenv(PROJECT_DIR / ".env")
         self._load_api_keys()
         self._load_settings(mode)
 
-    def _load_api_keys(self):
+    def _load_api_keys(self) -> None:
         """Carrega as chaves de API das variáveis de ambiente"""
         self.vt_api_key = os.getenv("VT_API_KEY")
         self.abuse_ipdb_key = os.getenv("ABUSE_IPDB_KEY")
@@ -49,7 +49,7 @@ class Config:
         self.discord_webhook = os.getenv("DISCORD_WEBHOOK")
         self.openai_api_key = os.getenv("OPENAI_API_KEY")
 
-    def _load_settings(self, mode):
+    def _load_settings(self, mode: str | None) -> None:
         """Carrega e valida o comportamento do agente"""
         self.mode = (mode or os.getenv("MODO") or "demo").strip().lower()
         if self.mode not in MODES:
@@ -76,14 +76,14 @@ class Config:
         self.log_file = folder / "logs" / f"{self.mode}.log"
 
     @staticmethod
-    def _number(name, default, maximum):
+    def _number(name: str, default: int, maximum: int) -> int:
         text = (os.getenv(name) or str(default)).strip()
         if not text.isdecimal() or int(text) > maximum:
             raise ConfigError(f"{name} deve ser um número de 0 a {maximum}. Está como '{text}'.")
         return int(text)
 
     @staticmethod
-    def _flag(name):
+    def _flag(name: str) -> bool:
         value = (os.getenv(name) or "nao").strip().lower()
         if value not in ("sim", "nao", "não"):
             raise ConfigError(f"{name} deve ser 'sim' ou 'nao'. Está como '{value}'.")

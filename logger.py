@@ -14,16 +14,18 @@ LEVELS = {
 class SecurityLogger:
     """Classe para gerenciar logs do sistema de segurança"""
 
-    def __init__(self, log_file, console=False):
+    def __init__(self, log_file: Path, console: bool = False) -> None:
         self.logger = logging.getLogger("SecurityMonitor")
         # O logger é único no processo: sem esta checagem, cada nova instância duplicaria as linhas
         if not self.logger.handlers:
-            self._setup_logging(Path(log_file), console)
+            self._setup_logging(log_file, console)
 
-    def _setup_logging(self, log_file, console):
+    def _setup_logging(self, log_file: Path, console: bool) -> None:
         """Configura o sistema de logs com rotação de arquivos"""
         log_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        handlers = [RotatingFileHandler(log_file, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")]
+        handlers: list[logging.Handler] = [
+            RotatingFileHandler(log_file, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
+        ]
         if console:
             handlers.append(logging.StreamHandler())
         for handler in handlers:
@@ -31,12 +33,12 @@ class SecurityLogger:
             self.logger.addHandler(handler)
         self.logger.setLevel(logging.INFO)
 
-    def log_activity(self, message, level="info"):
+    def log_activity(self, message: str, level: str = "info") -> None:
         """Registra uma atividade no log"""
         self.logger.log(LEVELS[level], ("SUCCESS: " if level == "success" else "") + message)
 
 
-def read_recent_logs(log_file, count=30, max_bytes=32 * 1024):
+def read_recent_logs(log_file: Path, count: int = 30, max_bytes: int = 32 * 1024) -> list[str]:
     """Lê as últimas linhas do log sem carregar o arquivo inteiro"""
     try:
         with open(log_file, "rb") as f:
