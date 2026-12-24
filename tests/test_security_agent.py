@@ -128,6 +128,43 @@ def test_reiniciar_reaplica_os_bloqueios_que_valem(agent, storage, clock):
     assert not agent.firewall.is_blocked(ATTACKER)
 
 
+def test_bloqueio_apagado_por_outro_programa_e_reaplicado(agent, storage, clock):
+    attack(agent, clock, 10)
+    agent.firewall._expires.clear()
+    attack(agent, clock, 1)
+    assert agent.firewall.is_blocked(ATTACKER) and len(storage.recent_decisions()) == 3
+    assert "tinha sumido" in agent.logger.lines[-1][1]
+
+
+def test_bloqueio_que_sumiu_e_nao_volta_deixa_de_constar(agent, storage, clock, monkeypatch):
+    attack(agent, clock, 10)
+    agent.firewall._expires.clear()
+
+    def refuse(ip, seconds):
+        raise FirewallError("sem permissão")
+    monkeypatch.setattr(agent.firewall, "block", refuse)
+    attack(agent, clock, 5)
+    assert not storage.active_blocks() and len(agent.logger.errors()) == 1
+
+
+def test_quem_passa_a_ser_protegido_e_liberado_ao_reiniciar(agent, storage, clock):
+    attack(agent, clock, 10, ip="45.33.32.156")
+    assert storage.active_blocks()
+    agent.protected_ips = firewall.ProtectedIPs(["45.33.32.0/24"])
+    agent.restore_blocks()
+    assert not storage.active_blocks() and not agent.firewall.is_blocked("45.33.32.156")
+
+
+def test_bloqueio_vencido_tambem_sai_do_firewall(agent, storage, clock, monkeypatch):
+    """O prazo do kernel fica para trás se a máquina for suspensa: quem manda é o banco"""
+    attack(agent, clock, 10)
+    released = []
+    monkeypatch.setattr(agent.firewall, "unblock", released.append)
+    clock.advance(61 * 60)
+    agent.step()
+    assert released == [ATTACKER]
+
+
 def test_erro_inesperado_na_decisao_e_registrado_e_nao_trava_o_ip(agent, storage, clock, monkeypatch):
     original = agent._carry_out
     monkeypatch.setattr(agent, "_carry_out", lambda *a: 1 / 0)
@@ -148,8 +185,7 @@ def test_enxurrada_de_varias_threads_decide_uma_vez_por_nivel(storage, clock):
     config, logger = Config(), MemoryLogger()
     agent = SecurityAgent(config, logger, storage, SimulatedFirewall(clock),
                           NotificationSystem(config, storage, logger), clock=clock)
-    stop = threading.Event()
-    loop = threading.Thread(target=agent.run, args=(stop,))
+    loop = threading.Thread(target=agent.run)
     loop.start()
 
     def flood(ip):
@@ -166,7 +202,7 @@ def test_enxurrada_de_varias_threads_decide_uma_vez_por_nivel(storage, clock):
         if len(storage.active_blocks()) == len(ips):
             break
         threading.Event().wait(0.05)
-    stop.set()
+    agent.stop()
     loop.join(10)
 
     assert {block["ip"] for block in storage.active_blocks()} == set(ips)

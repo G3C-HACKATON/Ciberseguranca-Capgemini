@@ -19,6 +19,7 @@ MODES = {
     "demo": (st.info, "**Modo demonstração.** Os ataques são encenados e o firewall desta máquina não é alterado."),
     "observar": (st.warning, "**Modo observação.** Os sensores são reais, mas nada é bloqueado: o painel mostra o que "
                              "o agente faria."),
+    "proteger": (st.success, "**Modo proteção.** Os sensores e os bloqueios são reais."),
 }
 ICONS = {"registrar": "📝", "monitorar": "👁️", "bloquear": "🛡️"}
 PAST = {"registrar": "registrado", "monitorar": "em observação", "bloquear": "bloqueado"}

@@ -42,6 +42,7 @@ class SecurityAgent:
         self._deciding = set()
         self._decided = {}  # ip → (quando, pontuação, login aceito após falhas)
         self._last_heartbeat = self._last_cleanup = self._last_purge = 0
+        self._stopping = False
 
     # Ciclo de vida
 
@@ -52,17 +53,20 @@ class SecurityAgent:
         except queue.Full:
             pass
 
-    def run(self, stop):
-        """Funciona sozinho até que 'stop' seja acionado"""
+    def stop(self):
+        """Pede o encerramento. Não usa locks porque um sinal pode interromper o tratamento do anterior"""
+        self._stopping = True
+
+    def run(self):
+        """Funciona sozinho até que peçam para parar"""
         self.logger.log_activity(f"Agente iniciado no modo {self.config.mode} (firewall {self.firewall.name})", "success")
-        self.restore_blocks()
         try:
-            while not stop.is_set():
+            while not self._stopping:
                 try:
                     self.step(timeout=0.5)
                 except Exception as e:  # um evento problemático não pode parar a defesa
                     self.logger.log_activity(f"Erro no ciclo do agente: {type(e).__name__}: {e}", "error")
-                    stop.wait(1)
+                    time.sleep(1)
         finally:
             self._workers.shutdown(wait=True, cancel_futures=True)
             self.storage.set_state("agent", None)
@@ -87,14 +91,16 @@ class SecurityAgent:
             self.storage.purge(now - HISTORY_DAYS * DAY)
 
     def restore_blocks(self):
-        """Reaplica os bloqueios que ainda valem, já que reiniciar a máquina limpa o firewall"""
+        """Ao iniciar, deixa o firewall igual ao banco. Quem passou a ser protegido é liberado"""
+        blocks = {}
         for block in self.storage.active_blocks():
-            try:
-                if not self.firewall.is_blocked(block["ip"]):
-                    self.firewall.block(block["ip"], block["expires"] - self._clock())
-            except FirewallError as e:
-                self.storage.end_block(block["ip"], "falhou")
-                self.logger.log_activity(f"Não foi possível reaplicar o bloqueio de {block['ip']}: {e}", "error")
+            reason = self.protected_ips.reason(block["ip"])
+            if reason:
+                self.storage.end_block(block["ip"], "removido")
+                self.logger.log_activity(f"🔓 {block['ip']} liberado: {reason}")
+            else:
+                blocks[block["ip"]] = block["expires"] - self._clock()
+        self.firewall.restore(blocks)
 
     def _send_heartbeat(self):
         self.storage.set_state("agent", {
@@ -105,6 +111,10 @@ class SecurityAgent:
     def _expire(self):
         for ip in self.storage.expire_blocks():
             self.logger.log_activity(f"🔓 {ip} liberado: o prazo do bloqueio terminou")
+            try:
+                self.firewall.unblock(ip)  # o prazo no kernel para de correr enquanto a máquina está suspensa
+            except FirewallError as e:
+                self.logger.log_activity(f"O firewall não liberou {ip}: {e}", "error")
         with self._lock:
             limit = self._clock() - EVIDENCE_WINDOW
             self._decided = {ip: last for ip, last in self._decided.items() if last[0] >= limit}
@@ -118,10 +128,12 @@ class SecurityAgent:
             self.storage.add_event(event)
         self._consider(ip)
 
-    def _recent_events(self, ip):
+    def _evidence_start(self, ip):
         # Um desbloqueio manual zera as evidências anteriores, senão o IP seria bloqueado de novo em seguida
-        since = max(self._clock() - EVIDENCE_WINDOW, self.storage.last_unblock(ip))
-        return self.storage.events_for(ip, since)
+        return max(self._clock() - EVIDENCE_WINDOW, self.storage.last_unblock(ip))
+
+    def _recent_events(self, ip):
+        return self.storage.events_for(ip, self._evidence_start(ip))
 
     def _gather(self, ip):
         now = self._clock()
@@ -135,21 +147,33 @@ class SecurityAgent:
 
     def _consider(self, ip):
         """Pede uma decisão só quando a evidência contra o IP aumentou desde a última"""
-        if self.storage.active_block(ip):
+        block = self.storage.active_block(ip)
+        if block:
+            self._confirm_block(block)
             return
         facts = self._gather(ip)
         score, breached = assess(facts).score, facts["login_aceito_apos_falhas"]
-        now = self._clock()
+        start = self._evidence_start(ip)
         with self._lock:
             when, last_score, last_breached = self._decided.get(ip, (0, 0, False))
-            is_recent = now - when < EVIDENCE_WINDOW
             if score == 0 or ip in self._deciding:
                 return
-            if is_recent and score <= last_score and breached <= last_breached:
+            if when > start and score <= last_score and breached <= last_breached:
                 return
             self._deciding.add(ip)
-            self._decided[ip] = (now, score, breached)
+            self._decided[ip] = (self._clock(), score, breached)
         self._workers.submit(self._decide, ip)
+
+    def _confirm_block(self, block):
+        """Quem está bloqueado não deveria aparecer. Se apareceu, outro programa pode ter limpado o firewall"""
+        ip = block["ip"]
+        try:
+            if not self.firewall.is_blocked(ip):
+                self.firewall.block(ip, block["expires"] - self._clock())
+                self.logger.log_activity(f"🛡️ O bloqueio de {ip} tinha sumido do firewall e foi reaplicado", "warning")
+        except FirewallError as e:
+            self.storage.end_block(ip, "falhou")
+            self.logger.log_activity(f"O bloqueio de {ip} sumiu do firewall e não pôde ser reaplicado: {e}", "error")
 
     def _decide(self, ip):
         try:
@@ -232,8 +256,6 @@ class SecurityAgent:
             return f"{ip} não estava bloqueado"
         self.firewall.unblock(ip)
         self.storage.end_block(ip, "removido")
-        with self._lock:
-            self._decided.pop(ip, None)
         return f"{ip} desbloqueado"
 
     def _answer_requests(self):
