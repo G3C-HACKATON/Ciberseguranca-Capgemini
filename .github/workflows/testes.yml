@@ -38,7 +38,7 @@ jobs:
           sudo apt-get install --yes nftables
           sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0
           unshare --net --map-current-user --keep-caps nft list ruleset
-      - run: python -m pytest -rs
+      - run: python -m pytest -rsfE
 
   avisos:
     name: Estilo e tipos

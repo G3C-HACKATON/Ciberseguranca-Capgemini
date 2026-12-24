@@ -123,7 +123,11 @@ class FakeOpenAI:
                 self.end_headers()
                 self.wfile.write(data)
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Server(ThreadingHTTPServer):
+            def handle_error(self, request, client_address):
+                pass  # quem perguntou pode desistir de esperar, e a conexão se fecha no meio da resposta
+
+        self._server = Server(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self._server.server_port}/v1"
         threading.Thread(target=self._server.serve_forever, args=(0.01,), daemon=True).start()
 
@@ -201,7 +205,7 @@ def launch(tmp_path):
     yield start
     for process in processes:
         if sys.platform == "win32":
-            REAL_RUN(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
+            REAL_POPEN(["taskkill", "/F", "/T", "/PID", str(process.pid)], stdout=subprocess.DEVNULL).wait()
             continue
         try:
             os.killpg(process.pid, signal.SIGKILL)
