@@ -212,6 +212,45 @@ def test_falha_do_firewall_nao_vira_bloqueio(agent, storage, attack, monkeypatch
     assert "falha ao bloquear" in storage.recent_alerts()[0]["message"]
 
 
+def test_insiste_no_bloqueio_que_falhou(agent, storage, attack, clock, monkeypatch):
+    """Uma falha passageira do firewall não pode deixar o atacante solto até ele piorar"""
+    block, failures = agent.firewall.block, ["ocupado", "ocupado"]
+
+    def busy(ip, seconds):
+        if failures:
+            raise FirewallError(failures.pop())
+        block(ip, seconds)
+
+    monkeypatch.setattr(agent.firewall, "block", busy)
+    attack(10)
+    assert not agent.firewall.is_blocked(ATTACKER)
+    for _ in range(3):
+        clock.advance(5)
+        agent.step()
+    assert agent.firewall.is_blocked(ATTACKER) and storage.active_block(ATTACKER)["author"] == "regras"
+    assert [d["outcome"] for d in storage.recent_decisions(2)] == ["bloqueado por 1h", "falha ao bloquear: ocupado"]
+    assert len(storage.recent_alerts()) == 2 and not agent._to_retry
+
+
+def test_desiste_do_bloqueio_que_falhou_quando_a_evidencia_vence(agent, attack, clock, monkeypatch):
+    tried = []
+
+    def refuse(ip, seconds):
+        tried.append(ip)
+        raise FirewallError("sem permissão")
+
+    monkeypatch.setattr(agent.firewall, "block", refuse)
+    attack(10)
+    attack(10, ip="198.51.100.7")
+    tried.clear()
+    clock.advance(5)
+    agent.step()
+    assert tried == [ATTACKER], "se o primeiro falha, tentar os outros só atrasaria a defesa"
+    clock.advance(11 * 60)
+    agent.step()
+    assert len(tried) == 1 and not agent._to_retry
+
+
 def test_ip_protegido_nunca_e_bloqueado(agent, storage, attack, monkeypatch):
     monkeypatch.setattr(firewall, "default_gateways", lambda: {"192.168.0.1"})
     attack(20, ip="192.168.0.1")
