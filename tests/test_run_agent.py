@@ -45,14 +45,20 @@ def test_abre_e_fecha_o_painel_junto(start, tmp_path):
     address, browser = tmp_path / "endereco.txt", tmp_path / "xdg-open"
     browser.write_text(f'#!/bin/sh\necho "$1" > "{address}"\n')
     browser.chmod(0o755)
-    process = start("--painel", STREAMLIT_SERVER_PORT="8597", HOME=str(tmp_path), DISPLAY=":99",
-                    PATH=f"{tmp_path}:{os.environ['PATH']}")
+    process = start(
+        "--painel",
+        STREAMLIT_SERVER_PORT="8597",
+        HOME=str(tmp_path),
+        DISPLAY=":99",
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+    )
 
     def healthy():
         try:
             return urllib.request.urlopen("http://127.0.0.1:8597/_stcore/health", timeout=1).read() == b"ok"
         except OSError:
             return False
+
     assert wait_for(healthy)
     assert wait_for(address.exists) and address.read_text() == "http://localhost:8597\n"
     process.send_signal(signal.SIGTERM)
@@ -81,6 +87,35 @@ def test_conexao_real_na_porta_isca_vira_decisao_da_ia(openai, start, tmp_path):
     storage.close()
 
 
+def test_ataques_no_log_do_site_viram_decisoes_da_ia(openai, start, tmp_path):
+    log, cdn = tmp_path / "access.log", "104.16.0.9"
+    log.touch()
+    process = start(MODO="observar", PORTA_ISCA="0", LOG_DO_SITE=str(log), IPS_PROTEGIDOS="104.16.0.0/16")
+    storage = Storage(tmp_path / "dados" / "observar.db")
+    assert wait_for(lambda: (storage.get_state("agent") or {}).get("sensors", {}).get("log do site") == "ativo")
+    sensors = storage.get_state("agent")["sensors"]
+    assert sensors["conexões abertas"] == "ativo" and "porta-isca" not in sensors
+    time.sleep(0.3)  # o leitor leva um instante para abrir o arquivo
+    with log.open("a") as file:
+        file.write(
+            '45.33.32.156 - - [x] "GET /?id=1+UNION+SELECT+senha,1+FROM+tabela_secreta HTTP/1.1" 200 5 "-" "x"\n' * 3
+        )
+    assert wait_for(lambda: storage.active_block("45.33.32.156"))
+    decision = storage.recent_decisions()[0]
+    assert decision["author"] == "ia" and decision["outcome"].startswith("seria bloqueado")
+    assert openai.question()["fatos"]["tecnicas_de_injecao_de_sql"] == ["união de consultas"]
+    assert "secreta" not in str(openai.requests), "nada do que o atacante escreve vai para a IA"
+
+    with log.open("a") as file:
+        file.write(f'{cdn} - - [x] "GET / HTTP/1.1" 200 5 "-" "x"\n' * 3000)
+        file.write('45.33.32.157 - - [x] "GET / HTTP/1.1" 200 5 "-" "x"\n' * 3000)
+    assert wait_for(lambda: storage.active_block("45.33.32.157"))
+    assert not storage.events_for(cdn, 0), "o volume de quem está na lista é esperado"
+    process.send_signal(signal.SIGTERM)
+    assert process.wait(10) == 0
+    storage.close()
+
+
 def test_testar_chaves_usa_cada_servico_uma_vez(openai, start, tmp_path):
     assert start("--testar-chaves").wait(20) == 0
     output = (tmp_path / "saida.txt").read_text()
@@ -88,12 +123,15 @@ def test_testar_chaves_usa_cada_servico_uma_vez(openai, start, tmp_path):
     assert len(openai.requests) == 1
 
 
-@pytest.mark.parametrize("args, mode, message", [
-    ([], "turbo", "MODO deve ser um destes"),
-    # Sem a permissão de rede, é melhor não iniciar do que fingir que protege
-    ([], "proteger", "O firewall não pôde ser usado"),
-    (["--limpar-firewall"], "demo", "O firewall não pôde ser usado"),
-])
+@pytest.mark.parametrize(
+    "args, mode, message",
+    [
+        ([], "turbo", "MODO deve ser um destes"),
+        # Sem a permissão de rede, é melhor não iniciar do que fingir que protege
+        ([], "proteger", "O firewall não pôde ser usado"),
+        (["--limpar-firewall"], "demo", "O firewall não pôde ser usado"),
+    ],
+)
 def test_explica_por_que_nao_pode_iniciar(start, tmp_path, args, mode, message):
     assert start(*args, MODO=mode).wait(20) == 1
     output = (tmp_path / "saida.txt").read_text()
@@ -114,6 +152,7 @@ def test_limpeza_sem_permissao_nao_mexe_no_banco(monkeypatch, tmp_path):
 
     def refuse(self):
         raise FirewallError("falta a permissão de rede (CAP_NET_ADMIN)")
+
     monkeypatch.setattr(run_agent.NftFirewall, "clear", refuse)
     with pytest.raises(FirewallError):
         run_agent.clear_firewall()

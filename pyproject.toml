@@ -1,0 +1,12 @@
+# Regras das ferramentas que apontam avisos no editor. Valem para todos que abrirem o projeto
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = [".", "tests"]
+
+[tool.pyright]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+# Os testes trocam peças reais por imitações de propósito. Quem confere se elas servem é o pytest
+ignore = ["tests"]

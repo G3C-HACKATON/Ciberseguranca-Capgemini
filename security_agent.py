@@ -1,23 +1,46 @@
-import os
 import queue
 import threading
 import time
+from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from typing import Any
 
-from config import EVIDENCE_WINDOW, HIGH_SCORE, RULE_BLOCK_MINUTES, WATCH_MINUTES
-from firewall import FirewallError, ProtectedIPError, ProtectedIPs, is_local_network, normalize_ip
-from risk import ACTIONS, apply_guardrails, assess, collect_facts, max_block_minutes, rule_decision
-from threat_intelligence import AIUnavailable
+from config import EVIDENCE_WINDOW, HIGH_SCORE, RULE_BLOCK_MINUTES, WATCH_MINUTES, Config
+from firewall import Firewall, FirewallError, ProtectedIPError, ProtectedIPs, is_local_network, normalize_ip
+from logger import SecurityLogger
+from network_monitor import Sensor
+from notification import NotificationSystem
+from risk import (
+    ACTIONS,
+    ATTACK_TYPES,
+    Action,
+    Assessment,
+    AttackType,
+    Decision,
+    apply_guardrails,
+    assess,
+    attack_type,
+    collect_facts,
+    is_distributed,
+    max_block_minutes,
+    rule_decision,
+)
+from storage import Storage
+from threat_intelligence import AIUnavailable, ThreatIntelligence
 
 DAY = 24 * 60 * 60
 HISTORY_DAYS = 30
 QUEUE_LIMIT = 10_000
+WAITING_PER_IP = 50
 EVENTS_PER_IP = 500
 MAX_WAITING_FOR_AI = 8
+VERDICT_SECONDS = 60
 AI_CHECK_INTERVAL = 5 * 60
 
 
-def describe_minutes(minutes):
+def describe_minutes(minutes: int) -> str:
     """120 → '2h'; 90 → '1h30'; 4320 → '3 dias'"""
     if minutes >= 2 * 24 * 60 and minutes % (24 * 60) == 0:
         return f"{minutes // (24 * 60)} dias"
@@ -28,51 +51,70 @@ def describe_minutes(minutes):
 class SecurityAgent:
     """Recebe os eventos dos sensores, decide e executa a resposta sem intervenção humana"""
 
-    def __init__(self, config, logger, storage, firewall, notifier, threat_intel, workers=None, clock=time.time):
+    def __init__(
+        self,
+        config: Config,
+        logger: SecurityLogger,
+        storage: Storage,
+        firewall: Firewall,
+        notifier: NotificationSystem,
+        threat_intel: ThreatIntelligence,
+        workers: ThreadPoolExecutor | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self.config = config
         self.logger = logger
         self.storage = storage
         self.firewall = firewall
         self.notifier = notifier
         self.threat_intel = threat_intel
-        self.sensors = []
+        self.sensors: list[Sensor] = []
         self.protected_ips = ProtectedIPs(config.protected_ips, config.allow_lan_block, demo=config.mode == "demo")
 
         self._clock = clock
         self._started = clock()
-        self._queue = queue.Queue(maxsize=QUEUE_LIMIT)
+        self._queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=QUEUE_LIMIT)
         self._workers = workers or ThreadPoolExecutor(max_workers=4, thread_name_prefix="decisao")
         self._lock = threading.Lock()
-        self._deciding = set()
-        self._decided = {}  # ip → (quando, *_weigh(fatos))
-        self._last_heartbeat = self._last_cleanup = self._last_purge = 0
+        self._waiting: Counter[tuple[str, str]] = Counter()  # (ip, tipo) → eventos na fila
+        self._deciding: set[str] = set()
+        self._decided: dict[str, tuple[float, int, bool, int]] = {}  # ip → (quando, *_weigh(fatos))
+        # Ataques de muitos IPs: tipo → (quando a IA julgou, pontos, decisão)
+        self._verdicts: dict[AttackType, tuple[float, int, Decision | None]] = {}
+        self._trials: dict[AttackType, threading.Lock] = {kind: threading.Lock() for kind in ATTACK_TYPES}
+        self._distributed_alerts: dict[Action, float] = {}  # ação → quando se avisou de um ataque distribuído
+        self._last_heartbeat = self._last_cleanup = self._last_purge = 0.0
         self._last_ai_check = clock()
-        self._ai_problem = None
+        self._ai_problem: str | None = None
         self._stopping = False
 
     # Ciclo de vida
 
-    def submit(self, event):
+    def submit(self, event: dict[str, Any]) -> None:
         """Recebe um evento de qualquer thread. Numa enxurrada, descarta em vez de travar o sensor"""
-        try:
+        key = event["ip"], event["kind"]
+        with self._lock:
+            # Quem faz muito barulho não pode ocupar a fila e esconder o ataque de outro
+            if self._waiting[key] >= WAITING_PER_IP or self._queue.full():
+                return
+            self._waiting[key] += 1
             self._queue.put_nowait(event)
-        except queue.Full:
-            pass
 
-    def stop(self):
+    def stop(self) -> None:
         """Pede o encerramento. Não usa locks porque um sinal pode interromper o tratamento do anterior"""
         self._stopping = True
 
-    def run(self):
+    def run(self) -> None:
         """Funciona sozinho até que peçam para parar"""
-        self.logger.log_activity(f"Agente iniciado no modo {self.config.mode}, com firewall {self.firewall.name}",
-                                 "success")
+        self.logger.log_activity(
+            f"Agente iniciado no modo {self.config.mode}, com firewall {self.firewall.name}", "success"
+        )
         self._workers.submit(self.threat_intel.check_ai)
         try:
             while not self._stopping:
                 try:
                     self.step(timeout=0.5)
-                except Exception as e:  # um evento problemático não pode parar a defesa
+                except Exception as e:  # noqa: BLE001 - um evento problemático não pode parar a defesa
                     self.logger.log_activity(f"Erro no ciclo do agente: {type(e).__name__}: {e}", "error")
                     time.sleep(1)
         finally:
@@ -80,12 +122,19 @@ class SecurityAgent:
             self.storage.set_state("agent", None)
             self.logger.log_activity("Agente encerrado")
 
-    def step(self, timeout=0):
+    def step(self, timeout: float = 0) -> None:
         """Trata um evento, se houver, e as tarefas periódicas"""
         try:
-            self.handle_event(self._queue.get(timeout=timeout))
+            event = self._queue.get(timeout=timeout)
         except queue.Empty:
             pass
+        else:
+            key = event["ip"], event["kind"]
+            with self._lock:
+                self._waiting[key] -= 1
+                if not self._waiting[key]:
+                    del self._waiting[key]
+            self.handle_event(event)
         self._answer_requests()
         now = self._clock()
         if now - self._last_heartbeat >= 2:
@@ -101,9 +150,9 @@ class SecurityAgent:
             self._last_purge = now
             self.storage.purge(now - HISTORY_DAYS * DAY)
 
-    def restore_blocks(self):
+    def restore_blocks(self) -> None:
         """Ao iniciar, deixa o firewall igual ao banco. Quem passou a ser protegido é liberado"""
-        blocks = {}
+        blocks: dict[str, float] = {}
         for block in self.storage.active_blocks():
             reason = self.protected_ips.reason(block["ip"])
             if reason:
@@ -113,13 +162,19 @@ class SecurityAgent:
                 blocks[block["ip"]] = block["expires"] - self._clock()
         self.firewall.restore(blocks)
 
-    def _send_heartbeat(self):
+    def _send_heartbeat(self) -> None:
         problem = self.threat_intel.ai_problem
-        self.storage.set_state("agent", {
-            "time": self._clock(), "started": self._started, "pid": os.getpid(), "mode": self.config.mode,
-            "firewall": self.firewall.name, "sensors": {sensor.name: sensor.status for sensor in self.sensors},
-            "ai_model": self.config.ai_model, "ai_problem": problem,
-        })
+        self.storage.set_state(
+            "agent",
+            {
+                "time": self._clock(),
+                "started": self._started,
+                "firewall": self.firewall.name,
+                "sensors": {sensor.name: sensor.status for sensor in self.sensors},
+                "ai_model": self.config.ai_model,
+                "ai_problem": problem,
+            },
+        )
         if problem != self._ai_problem:
             self._ai_problem = problem
             if problem:
@@ -127,22 +182,26 @@ class SecurityAgent:
             else:
                 self.logger.log_activity("A IA voltou a decidir", "success")
 
-    def _expire(self):
-        for ip in self.storage.expire_blocks():
-            self.logger.log_activity(f"🔓 {ip} liberado: o prazo do bloqueio terminou")
-            with self._lock:
-                self._decided.pop(ip, None)  # se ele voltar, merece uma nova decisão, mesmo com a mesma evidência
+    def _expire(self) -> None:
+        expired = self.storage.expire_blocks()
+        if expired:
             try:
-                self.firewall.unblock(ip)  # o prazo no kernel para de correr enquanto a máquina está suspensa
+                # O kernel também conta o prazo, mas para enquanto a máquina está suspensa. Os bloqueios de um ataque
+                # grande vencem juntos, e soltar um por vez deixaria a defesa parada
+                self.firewall.unblock(*expired)
             except FirewallError as e:
-                self.logger.log_activity(f"O firewall não liberou {ip}: {e}", "error")
+                self.logger.log_activity(f"O firewall não liberou os bloqueios vencidos: {e}", "error")
+        for ip in expired:
+            self.logger.log_activity(f"🔓 {ip} liberado: o prazo do bloqueio terminou")
         with self._lock:
+            for ip in expired:
+                self._decided.pop(ip, None)  # se ele voltar, merece uma nova decisão, mesmo com a mesma evidência
             limit = self._clock() - EVIDENCE_WINDOW
             self._decided = {ip: last for ip, last in self._decided.items() if last[0] >= limit}
 
     # Detecção e decisão
 
-    def handle_event(self, event):
+    def handle_event(self, event: dict[str, Any]) -> None:
         """Guarda o evento e avalia se ele muda o que se sabe sobre o IP"""
         ip = event["ip"]
         # O limite é por tipo: o login que deu certo não pode ser descartado por vir depois de uma enxurrada de falhas
@@ -150,14 +209,14 @@ class SecurityAgent:
             self.storage.add_event(event)
         self._consider(ip)
 
-    def _evidence_start(self, ip):
+    def _evidence_start(self, ip: str) -> float:
         # Um desbloqueio manual zera as evidências anteriores, senão o IP seria bloqueado de novo em seguida
         return max(self._clock() - EVIDENCE_WINDOW, self.storage.last_unblock(ip))
 
-    def _recent_events(self, ip):
+    def _recent_events(self, ip: str) -> list[dict[str, Any]]:
         return self.storage.events_for(ip, self._evidence_start(ip))
 
-    def _gather(self, ip):
+    def _gather(self, ip: str) -> dict[str, Any]:
         now = self._clock()
         watched = self.storage.watched(ip)
         return collect_facts(
@@ -169,12 +228,20 @@ class SecurityAgent:
         )
 
     @staticmethod
-    def _weigh(facts):
+    def _weigh(facts: dict[str, Any]) -> tuple[int, bool, int]:
         """O que se compara para saber se a situação piorou: pontos, invasão e volume do ataque"""
-        return (assess(facts).score, facts["login_aceito_apos_falhas"],
-                facts["falhas_de_login"] + facts["contatos_na_porta_isca"])
+        return (
+            assess(facts).score,
+            facts["login_aceito_apos_falhas"],
+            facts["falhas_de_login"]
+            + facts["contatos_na_porta_isca"]
+            + facts["tentativas_de_injecao_de_sql"]
+            + facts["pico_de_conexoes_abertas"]
+            + facts["conexoes_sem_pedido_completo"]
+            + facts["pico_de_requisicoes_por_segundo"],
+        )
 
-    def _consider(self, ip):
+    def _consider(self, ip: str) -> None:
         """Pede uma decisão só quando a situação do IP piorou desde a última"""
         block = self.storage.active_block(ip)
         if block:
@@ -194,7 +261,7 @@ class SecurityAgent:
             self._decided[ip] = (self._clock(), *weight)
         self._workers.submit(self._decide, ip)
 
-    def _confirm_block(self, block):
+    def _confirm_block(self, block: dict[str, Any]) -> None:
         """Quem está bloqueado não deveria aparecer. Se apareceu, outro programa pode ter limpado o firewall"""
         ip = block["ip"]
         try:
@@ -205,19 +272,24 @@ class SecurityAgent:
             self.storage.end_block(ip, "falhou")
             self.logger.log_activity(f"O bloqueio de {ip} sumiu do firewall e não pôde ser reaplicado: {e}", "error")
 
-    def _decide(self, ip):
+    def _decide(self, ip: str) -> None:
         try:
-            self._look_up_reputation(ip)
             facts = self._gather(ip)
+            with self._lock:
+                crowded = is_distributed(facts) or len(self._deciding) > MAX_WAITING_FOR_AI
+            if not crowded:
+                self._look_up_reputation(ip)
+                facts = self._gather(ip)
             assessment = assess(facts)
             with self._lock:
                 # A evidência pode ter crescido na fila: vale a que a decisão está usando
                 self._decided[ip] = (self._clock(), *self._weigh(facts))
             protected_reason = self.protected_ips.reason(ip)
-            decision = self._choose(facts, assessment, 0 if protected_reason else max_block_minutes(assessment.score))
+            max_minutes = 0 if protected_reason else max_block_minutes(assessment.score)
+            decision = self._choose(facts, assessment, max_minutes, crowded)
             decision = apply_guardrails(decision, assessment, protected_reason)
             self._carry_out(ip, decision, assessment, facts)
-        except Exception as e:  # sem isto, a thread engoliria o erro em silêncio
+        except Exception as e:  # noqa: BLE001 - sem isto, a thread engoliria o erro em silêncio
             self.logger.log_activity(f"Erro ao decidir sobre {ip}: {type(e).__name__}: {e}", "error")
             with self._lock:
                 self._decided.pop(ip, None)
@@ -227,26 +299,50 @@ class SecurityAgent:
             self._deciding.discard(ip)
         self._consider(ip)  # pode ter chegado evidência nova durante a decisão
 
-    def _look_up_reputation(self, ip):
+    def _look_up_reputation(self, ip: str) -> None:
         """Consulta as fontes externas no máximo uma vez por dia para cada IP"""
         if self.storage.reputation(ip) is None:
             reputation = self.threat_intel.reputation(ip)
             if reputation:
                 self.storage.save_reputation(ip, reputation)
 
-    def _choose(self, facts, assessment, max_minutes):
+    def _choose(self, facts: dict[str, Any], assessment: Assessment, max_minutes: int, crowded: bool) -> Decision:
         """Quem decide é a IA. As regras assumem se ela não responder"""
-        with self._lock:
-            waiting = len(self._deciding)
-        # Num ataque vindo de muitos IPs ao mesmo tempo, esperar pela IA deixaria a defesa para trás
-        if waiting <= MAX_WAITING_FOR_AI:
-            try:
-                return self.threat_intel.decide(facts, assessment.score, max_minutes)
-            except AIUnavailable:
-                pass  # o motivo aparece no painel e no log pelo sinal de vida
-        return rule_decision(facts, assessment)
+        if not crowded:
+            verdict = self._ask_ai(facts, assessment, max_minutes)
+        elif max_minutes:
+            verdict = self._judge_attack(facts, assessment, max_minutes)
+        else:  # um IP protegido não serve de exemplo: a IA sabe que não pode bloqueá-lo
+            verdict = None
+        return verdict or rule_decision(facts, assessment)
 
-    def _carry_out(self, ip, decision, assessment, facts):
+    def _ask_ai(self, facts: dict[str, Any], assessment: Assessment, max_minutes: int) -> Decision | None:
+        try:
+            return self.threat_intel.decide(facts, assessment.score, max_minutes)
+        except AIUnavailable:
+            return None  # o motivo aparece no painel e no log pelo sinal de vida
+
+    def _judge_attack(self, facts: dict[str, Any], assessment: Assessment, max_minutes: int) -> Decision | None:
+        """Num ataque de muitos IPs, a IA julga um deles, e a decisão vale para os que têm a mesma evidência.
+
+        Tratar cada um em separado deixaria a defesa para trás. Se a IA não responder, as regras decidem por todos.
+        """
+        kind = attack_type(facts)
+        score = min(assessment.score, HIGH_SCORE)  # daí em diante a evidência já é forte
+        with self._trials[kind]:  # quem chega durante o julgamento espera por ele
+            when, judged_score, verdict = self._verdicts.get(kind, (0, 0, None))
+            worsened = verdict and verdict.action != "bloquear" and score > judged_score
+            if worsened or self._clock() - when > VERDICT_SECONDS:
+                verdict = self._ask_ai(facts, assessment, max_minutes)
+                self._verdicts[kind] = (self._clock(), score, verdict)
+                return verdict
+        if not verdict or (verdict.action == "bloquear" and score < judged_score):
+            return None
+        return replace(
+            verdict, justification=f"Mesmo ataque que a IA acabou de julgar. {verdict.justification}", seconds=None
+        )
+
+    def _carry_out(self, ip: str, decision: Decision, assessment: Assessment, facts: dict[str, Any]) -> None:
         """Executa a decisão, registra e avisa"""
         previous = next(iter(self.storage.recent_decisions(1, ip)), None)
         if decision.action == "bloquear":
@@ -258,24 +354,48 @@ class SecurityAgent:
             outcome = "registrado, sem ação"
 
         self.storage.add_decision(
-            ip=ip, action=decision.action, minutes=decision.minutes, author=decision.author,
-            confidence=decision.confidence, attack_type=decision.attack_type, justification=decision.justification,
-            adjustment=decision.adjustment, outcome=outcome, seconds=decision.seconds,
-            score=assessment.score, reasons=assessment.reasons, facts=facts,
+            ip=ip,
+            action=decision.action,
+            minutes=decision.minutes,
+            author=decision.author,
+            confidence=decision.confidence,
+            attack_type=decision.attack_type,
+            justification=decision.justification,
+            adjustment=decision.adjustment,
+            outcome=outcome,
+            seconds=decision.seconds,
+            score=assessment.score,
+            reasons=assessment.reasons,
+            facts=facts,
         )
         icon = {"registrar": "📝", "monitorar": "👁️", "bloquear": "🛡️"}[decision.action]
-        self.logger.log_activity(f"{icon} {ip}: {outcome}. {decision.attack_type}, decidido por {decision.author}. "
-                                 f"{decision.justification}", "info" if decision.action == "registrar" else "warning")
+        self.logger.log_activity(
+            f"{icon} {ip}: {outcome}. {decision.attack_type}, decidido por {decision.author}. {decision.justification}",
+            "info" if decision.action == "registrar" else "warning",
+        )
 
-        is_new = previous is None or self._clock() - previous["time"] > EVIDENCE_WINDOW
-        if decision.action != "registrar" and (
-                is_new or ACTIONS.index(decision.action) > ACTIONS.index(previous["action"])
-                or facts["login_aceito_apos_falhas"] and not previous["facts"]["login_aceito_apos_falhas"]):
-            self.notifier.notify_threat(ip, decision, outcome)
+        if self._deserves_alert(decision, facts, previous):
+            self.notifier.notify_threat(ip, decision, outcome, facts["ips_na_mesma_enxurrada"])
+
+    def _deserves_alert(self, decision: Decision, facts: dict[str, Any], previous: dict[str, Any] | None) -> bool:
+        """Um alerta por incidente, e outro só se ele piorar"""
+        if decision.action == "registrar":
+            return False
+        if facts["login_aceito_apos_falhas"] and not (previous and previous["facts"]["login_aceito_apos_falhas"]):
+            return True
+        if is_distributed(facts):
+            # Um ataque de centenas de IPs é um incidente só
+            with self._lock:
+                last = self._distributed_alerts.get(decision.action, 0)
+                self._distributed_alerts[decision.action] = self._clock()
+            return self._clock() - last > EVIDENCE_WINDOW
+        if previous is None or self._clock() - previous["time"] > EVIDENCE_WINDOW:
+            return True
+        return ACTIONS.index(decision.action) > ACTIONS.index(previous["action"])
 
     # Resposta
 
-    def _block(self, ip, minutes, author, reason):
+    def _block(self, ip: str, minutes: int, author: str, reason: str) -> str:
         """Bloqueia e só registra como ativo depois que o firewall confirmar"""
         try:
             self.firewall.block(ip, minutes * 60)
@@ -286,11 +406,11 @@ class SecurityAgent:
         self.storage.add_block(ip, minutes * 60, "ativo", author, reason)
         return self._describe_block(minutes)
 
-    def _describe_block(self, minutes):
+    def _describe_block(self, minutes: int) -> str:
         verb = "seria bloqueado" if self.config.mode == "observar" else "bloqueado"
         return f"{verb} por {describe_minutes(minutes)}"
 
-    def block_ip(self, ip):
+    def block_ip(self, ip: str) -> str:
         """Bloqueio pedido por uma pessoa. Passa pelas mesmas proteções do bloqueio automático"""
         ip = normalize_ip(ip)
         reason = self.protected_ips.reason(ip)
@@ -300,7 +420,7 @@ class SecurityAgent:
         self.storage.add_block(ip, RULE_BLOCK_MINUTES * 60, "ativo", "manual", "pedido pelo painel")
         return f"{ip} {self._describe_block(RULE_BLOCK_MINUTES)}"
 
-    def unblock_ip(self, ip):
+    def unblock_ip(self, ip: str) -> str:
         """Desbloqueio pedido por uma pessoa"""
         ip = normalize_ip(ip)
         if not self.storage.active_block(ip):
@@ -309,7 +429,7 @@ class SecurityAgent:
         self.storage.end_block(ip, "removido")
         return f"{ip} desbloqueado"
 
-    def _answer_requests(self):
+    def _answer_requests(self) -> None:
         actions = {"bloquear": self.block_ip, "desbloquear": self.unblock_ip}
         for request in self.storage.pending_requests():
             try:
