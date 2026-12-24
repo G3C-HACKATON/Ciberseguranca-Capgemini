@@ -1,19 +1,44 @@
+import ipaddress
 import os
+from pathlib import Path
+
 from dotenv import load_dotenv
+
+PROJECT_DIR = Path(__file__).resolve().parent
+MODES = ("demo",)
+
+# Medida de evidência: pontos somados por IP dentro da janela, em segundos.
+# Cada tabela lista (a partir de quanto, pontos), da evidência mais forte para a mais fraca.
+EVIDENCE_WINDOW = 10 * 60
+LOGIN_FAILURE_POINTS = ((10, 70), (5, 40), (3, 15))
+DECOY_CONTACT_POINTS = ((3, 70), (1, 40))
+UNKNOWN_USER_POINTS = ((3, 20),)
+WATCHED_BEFORE_POINTS = 20
+ABUSEIPDB_POINTS = ((75, 20),)
+VIRUSTOTAL_POINTS = ((3, 10),)
+MEDIUM_SCORE = 40
+HIGH_SCORE = 70
+
+# Durações, em minutos. Todo bloqueio expira: assim um erro se corrige sem ninguém intervir.
+WATCH_MINUTES = 24 * 60
+MIN_BLOCK_MINUTES = 5
+MAX_BLOCK_MINUTES = ((HIGH_SCORE, 7 * 24 * 60), (MEDIUM_SCORE, 24 * 60), (0, 60))
+RULE_BLOCK_MINUTES = 60
+RULE_REPEAT_BLOCK_MINUTES = 24 * 60
+
+
+class ConfigError(ValueError):
+    """Valor inválido no .env"""
+
 
 class Config:
     """Classe para gerenciar todas as configurações do sistema"""
-    
-    def __init__(self):
-        # Configurar chaves de API
-        self._load_env_file()
+
+    def __init__(self, mode=None):
+        load_dotenv(PROJECT_DIR / ".env")
         self._load_api_keys()
-        
-    def _load_env_file(self):
-        """Carrega para o ambiente as chaves do arquivo .env, que fica fora do Git"""
-        env_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-        load_dotenv(env_file)
-    
+        self._load_settings(mode)
+
     def _load_api_keys(self):
         """Carrega as chaves de API das variáveis de ambiente"""
         self.vt_api_key = os.getenv("VT_API_KEY")
@@ -22,3 +47,29 @@ class Config:
         self.telegram_chat_id = os.getenv("TELEGRAM_CHAT_ID")
         self.discord_webhook = os.getenv("DISCORD_WEBHOOK")
         self.openai_api_key = os.getenv("OPENAI_API_KEY")
+
+    def _load_settings(self, mode):
+        """Carrega e valida o comportamento do agente"""
+        self.mode = (mode or os.getenv("MODO") or "demo").strip().lower()
+        if self.mode not in MODES:
+            raise ConfigError(f"MODO deve ser um destes: {', '.join(MODES)}. Está como '{self.mode}'.")
+
+        self.allow_lan_block = self._flag("BLOQUEAR_REDE_LOCAL")
+        self.protected_ips = [item.strip() for item in os.getenv("IPS_PROTEGIDOS", "").split(",") if item.strip()]
+        for item in self.protected_ips:
+            try:
+                ipaddress.ip_network(item, strict=False)
+            except ValueError:
+                raise ConfigError(f"IPS_PROTEGIDOS tem um valor inválido: '{item}'.") from None
+
+        folder = Path(os.getenv("PASTA_DADOS") or PROJECT_DIR)
+        # Dados encenados e reais ficam em bancos separados
+        self.database = folder / "dados" / ("demo.db" if self.mode == "demo" else "agente.db")
+        self.log_file = folder / "logs" / "agente.log"
+
+    @staticmethod
+    def _flag(name):
+        value = (os.getenv(name) or "nao").strip().lower()
+        if value not in ("sim", "nao", "não"):
+            raise ConfigError(f"{name} deve ser 'sim' ou 'nao'. Está como '{value}'.")
+        return value == "sim"

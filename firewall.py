@@ -12,6 +12,10 @@ LAN_NETWORKS = [
 ]
 
 
+class FirewallError(RuntimeError):
+    """O firewall não confirmou a operação"""
+
+
 class ProtectedIPError(ValueError):
     """O IP faz parte da própria infraestrutura e não pode ser bloqueado"""
 
@@ -24,6 +28,12 @@ def normalize_ip(text):
 
 def _in_any(address, networks):
     return any(address in network for network in networks)
+
+
+def is_local_network(ip):
+    """Diz se o IP é da rede local ou da própria máquina, e não da internet"""
+    address = ipaddress.ip_address(ip)
+    return address.is_loopback or _in_any(address, LAN_NETWORKS)
 
 
 def _read_lines(path):
@@ -109,14 +119,15 @@ class SimulatedFirewall:
 
     name = "simulado"
 
-    def __init__(self):
+    def __init__(self, clock=time.time):
+        self._clock = clock
         self._expires = {}
 
     def block(self, ip, seconds):
-        self._expires[normalize_ip(ip)] = time.time() + seconds
+        self._expires[normalize_ip(ip)] = self._clock() + seconds
 
     def unblock(self, ip):
         self._expires.pop(normalize_ip(ip), None)
 
     def is_blocked(self, ip):
-        return self._expires.get(normalize_ip(ip), 0) > time.time()
+        return self._expires.get(normalize_ip(ip), 0) > self._clock()

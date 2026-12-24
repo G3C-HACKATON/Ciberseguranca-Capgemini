@@ -1,11 +1,7 @@
 import logging
-from datetime import datetime
+import os
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-
-import streamlit as st
-
-LOG_DIR = Path(__file__).resolve().parent / "logs"
 
 LEVELS = {
     "error": logging.ERROR,
@@ -18,33 +14,34 @@ LEVELS = {
 class SecurityLogger:
     """Classe para gerenciar logs do sistema de segurança"""
 
-    def __init__(self, log_dir=LOG_DIR):
-        self.log_file = Path(log_dir) / "security_monitor.log"
-        self.logger = self._setup_logging()
+    def __init__(self, log_file, console=False):
+        self.logger = logging.getLogger("SecurityMonitor")
+        # O logger é único no processo: sem esta checagem, cada nova instância duplicaria as linhas
+        if not self.logger.handlers:
+            self._setup_logging(Path(log_file), console)
 
-    def _setup_logging(self):
+    def _setup_logging(self, log_file, console):
         """Configura o sistema de logs com rotação de arquivos"""
-        logger = logging.getLogger("SecurityMonitor")
-        # O logger é único no processo: sem esta checagem, cada recarga da página duplicaria as linhas
-        if logger.handlers:
-            return logger
-
-        self.log_file.parent.mkdir(exist_ok=True)
-        handler = RotatingFileHandler(self.log_file, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
-        handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
-        logger.addHandler(handler)
-        logger.setLevel(logging.INFO)
-        return logger
+        log_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handlers = [RotatingFileHandler(log_file, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")]
+        if console:
+            handlers.append(logging.StreamHandler())
+        for handler in handlers:
+            handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
+            self.logger.addHandler(handler)
+        self.logger.setLevel(logging.INFO)
 
     def log_activity(self, message, level="info"):
-        """Registra atividade tanto na interface quanto no arquivo de log"""
-        prefix = "SUCCESS: " if level == "success" else ""
-        self.logger.log(LEVELS[level], prefix + message)
+        """Registra uma atividade no log"""
+        self.logger.log(LEVELS[level], ("SUCCESS: " if level == "success" else "") + message)
 
-        entry = {"timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "message": message, "level": level}
-        history = st.session_state.get("activity_log", [])
-        st.session_state.activity_log = (history + [entry])[-100:]
 
-    def get_recent_logs(self, count=10):
-        """Retorna os logs mais recentes"""
-        return st.session_state.get("activity_log", [])[-count:]
+def read_recent_logs(log_file, count=30, max_bytes=32 * 1024):
+    """Lê as últimas linhas do log sem carregar o arquivo inteiro"""
+    try:
+        with open(log_file, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - max_bytes))
+            return f.read().decode("utf-8", errors="replace").splitlines()[-count:]
+    except FileNotFoundError:
+        return []

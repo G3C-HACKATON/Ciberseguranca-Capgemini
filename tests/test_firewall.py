@@ -59,13 +59,11 @@ def test_so_a_demo_pode_bloquear_ips_de_documentacao(infrastructure):
     assert ProtectedIPs(demo=True).reason("192.168.0.77")
 
 
-def test_firewall_simulado_expira(monkeypatch):
-    now = [1000.0]
-    monkeypatch.setattr(firewall.time, "time", lambda: now[0])
-    simulated = SimulatedFirewall()
+def test_firewall_simulado_expira(clock):
+    simulated = SimulatedFirewall(clock)
     simulated.block("203.0.113.7", 60)
     assert simulated.is_blocked("203.0.113.7")
-    now[0] += 61
+    clock.advance(61)
     assert not simulated.is_blocked("203.0.113.7")
 
 
