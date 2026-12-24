@@ -1,5 +1,4 @@
 import os
-import streamlit as st
 from dotenv import load_dotenv
 
 class Config:
@@ -22,4 +21,4 @@ class Config:
         self.telegram_bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
         self.telegram_chat_id = os.getenv("TELEGRAM_CHAT_ID")
         self.discord_webhook = os.getenv("DISCORD_WEBHOOK")
-        self.openai_api_key = os.getenv("OPENAI_API_KEY") 
+        self.openai_api_key = os.getenv("OPENAI_API_KEY")

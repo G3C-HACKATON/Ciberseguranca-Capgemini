@@ -1,0 +1,6 @@
+[server]
+# Só esta máquina acessa o painel. O padrão do Streamlit é abrir para toda a rede, sem senha.
+address = "localhost"
+
+[browser]
+gatherUsageStats = false
