@@ -1,12 +1,23 @@
 # Agente Autônomo de Segurança Cibernética
 
-Um agente que defende um computador Linux sozinho. Ele percebe tentativas de invasão, uma IA decide o que fazer com cada IP suspeito, e a decisão é executada na hora. As pessoas só acompanham pelo painel: **nenhuma ação espera por aprovação**.
+Um agente que defende um servidor Linux sozinho. Ele percebe ataques de negação de serviço (DoS e DDoS), injeção de SQL e tentativas de invasão, uma IA decide o que fazer com cada IP suspeito, e a decisão é executada na hora. As pessoas só acompanham pelo painel: **nenhuma ação espera por aprovação**.
 
+- 🌊 **Contra DDoS**: corta os IPs que esgotam o servidor e derruba as conexões que eles já tinham aberto, para o serviço voltar logo
 - 🤖 **Autônomo**: roda em processo próprio e continua trabalhando com o painel fechado
 - 🧠 **Decidido por IA**: um modelo da OpenAI escolhe a ação e a duração, e explica o motivo. Se ele falhar, regras fixas assumem
 - 🔒 **Bloqueio real**: usa o `nftables`, o firewall do Linux, e todo bloqueio expira sozinho
 - 🍯 **Porta-isca**: um serviço falso que denuncia quem procura brechas
 - 📊 **Painel ao vivo**: mostra cada decisão, quem decidiu e por quê, com alertas também no Telegram e no Discord
+
+| Ataque | Como o agente percebe |
+|---|---|
+| TCP flood | conta as conexões de cada IP e, quando a fila de um serviço enche, acha quem ocupa lugar sem pedir nada |
+| Slowloris | acha quem manda o pedido em conta-gotas, para prender o serviço sem nunca terminar |
+| HTTP flood | conta as requisições de cada IP no log do site |
+| DDoS | nota que vários IPs fazem isso ao mesmo tempo |
+| Injeção de SQL | procura comandos de SQL nos endereços pedidos ao site |
+| Força bruta e senha descoberta | acompanha as tentativas de login no log do SSH |
+| Varredura | registra quem toca na porta-isca |
 
 O projeto nasceu em um hackathon e abre em **modo demonstração**: os ataques são encenados, e o firewall da máquina não é alterado.
 
@@ -30,13 +41,13 @@ Para ver a IA decidindo, crie um `.env` a partir do `.env.example` e preencha `O
 ## Como funciona
 
 ```
-sensores → fatos em números → IA decide → travas → registra, observa ou bloqueia → painel e alertas
-                              (ou as regras de reserva)
+sensores → fatos → IA decide → travas → ação → painel e alertas
+                   (ou regras de reserva)
 ```
 
-1. **Sensores.** O agente lê no log do SSH as tentativas de login e mantém a porta-isca, na 2222, que ninguém legítimo tem motivo para procurar.
-2. **Fatos.** O que cada IP fez nos últimos 10 minutos vira números: quantas falhas, em que ritmo, contra quantos usuários, com que reputação.
-3. **Decisão.** A IA recebe os números e escolhe: **registrar** o que parece inofensivo, **observar** o que é suspeito ou **bloquear** o que é claramente um ataque. Se a situação do IP piora, ela decide de novo.
+1. **Sensores.** O agente mede as conexões abertas, lê os logs do site e do SSH e mantém a porta-isca, na 2222, que ninguém legítimo tem motivo para procurar.
+2. **Fatos.** O que cada IP fez nos últimos 10 minutos vira números: quantas conexões, requisições e falhas de login, em que ritmo, com quantos outros IPs, com que reputação.
+3. **Decisão.** A IA recebe os números e escolhe: **registrar** o que parece inofensivo, **observar** o que é suspeito ou **bloquear** o que é claramente um ataque. Se a situação do IP piora, ela decide de novo. Num ataque de muitos IPs, ela julga um deles, e a decisão vale para todos os que têm a mesma evidência.
 4. **Travas.** Limites fixos valem para qualquer decisão, venha da IA ou das regras.
 
 O `MODO`, no `.env`, define o que é real:
@@ -58,10 +69,15 @@ A demonstração encena só a entrada. As linhas de log falsas passam pela mesma
 
 ### Regras de reserva
 
-Assumem quando a IA está sem chave, falha, demora mais de 10 segundos ou atinge o limite de consultas, e também quando muitos IPs atacam ao mesmo tempo. Cada IP soma pontos pelo que fez em 10 minutos:
+Assumem quando a IA está sem chave, falha, demora mais de 10 segundos ou atinge o limite de consultas. Cada IP soma pontos pelo que fez em 10 minutos:
 
 | Evidência | Pontos |
 |---|---|
+| 50 ou 150 conexões abertas ao mesmo tempo | 40 ou 70 |
+| 1 ou 10 conexões sem um pedido completo, em um serviço lotado | 40 ou 70 |
+| 30 ou 100 requisições por segundo ao site, em média de 10 segundos | 40 ou 70 |
+| 10 IPs em um minuto sem completar pedidos ou pedindo demais | +30 |
+| 1 ou 3 tentativas de injeção de SQL | 40 ou 70 |
 | 3, 5 ou 10 falhas de login | 15, 40 ou 70 |
 | 1 ou 3 contatos com a porta-isca | 40 ou 70 |
 | 3 usuários inexistentes tentados | +20 |
@@ -100,16 +116,28 @@ Cada decisão da IA é uma consulta paga, e a demonstração faz centenas por ho
 
 ## Proteção real
 
-Nos modos reais, para ler o log do SSH, seu usuário precisa estar no grupo `systemd-journal`, `wheel` ou `adm`. Para a porta-isca receber visitas de fora, libere-a no firewall:
+Nos modos reais, para ler o log do SSH, seu usuário precisa estar no grupo `systemd-journal`, `wheel` ou `adm`.
+
+Se a máquina hospeda um site, o agente encontra sozinho o log do nginx ou do Apache. Se o seu fica em outro lugar, informe em `LOG_DO_SITE`. Para dar ao seu usuário a permissão de lê-lo, mesmo depois que o sistema trocar o arquivo por um novo:
+
+```bash
+sudo setfacl -R -m "u:$USER:rX,d:u:$USER:rX" /var/log/nginx   # ou /var/log/apache2, ou /var/log/httpd
+```
+
+Para a porta-isca receber visitas de fora, libere-a no firewall:
 
 ```bash
 sudo firewall-cmd --permanent --add-port=2222/tcp && sudo firewall-cmd --reload   # Fedora
 sudo ufw allow 2222/tcp                                                            # Ubuntu
 ```
 
-O modo `proteger` precisa também do programa `nft`, do pacote `nftables`. O agente usa uma tabela própria, sem alterar as regras do `firewalld` ou do `ufw`. Roda como usuário comum, só com a permissão de rede, e se recusa a rodar como root.
+Os modos reais usam o programa `ss`, do pacote `iproute2` ou `iproute`, e o `proteger` também o `nft`, do pacote `nftables`. Os dois já vêm na maioria dos sistemas. O agente usa uma tabela própria no firewall, sem alterar as regras do `firewalld` ou do `ufw`. Roda como usuário comum, só com a permissão de rede, e se recusa a rodar como root.
 
-**Antes de ligar:** se você acessa esta máquina de fora da rede local, coloque seu IP em `IPS_PROTEGIDOS`. Vale a pena passar alguns dias em `observar` primeiro.
+**Antes de ligar:**
+
+- Se você acessa esta máquina de fora da rede local, coloque seu IP em `IPS_PROTEGIDOS`.
+- Se o site fica atrás de uma CDN ou de um proxy, coloque também os IPs dele. Todos os visitantes chegam por eles: bloquear um tiraria muita gente do ar, e o volume deles não conta como enxurrada.
+- Vale a pena passar alguns dias em `observar` primeiro. Operadoras de celular e empresas juntam muita gente atrás do mesmo IP: em um site movimentado, os limites de `config.py` podem precisar subir.
 
 ### Experimentar sem instalar
 
@@ -152,17 +180,28 @@ ssh -L 8501:localhost:8501 usuario@servidor
 | Soltar um IP | no painel, em "Intervenção manual" |
 | Soltar todos | `sudo venv/bin/python run_agent.py --limpar-firewall`, na pasta do agente |
 | Desligar o serviço | `sudo systemctl disable --now "agente-seguranca@$USER"` |
-| Remover tudo | solte todos, desligue o serviço e rode `sudo rm -r /opt/agente-seguranca /var/lib/agente-seguranca /etc/systemd/system/agente-seguranca@.service` |
+| Remover tudo | solte todos, desligue o serviço e rode os comandos abaixo |
+
+```bash
+sudo rm -r /opt/agente-seguranca /var/lib/agente-seguranca
+sudo rm /etc/systemd/system/agente-seguranca@.service
+```
 
 Parar o agente não solta os IPs já bloqueados: eles saem no fim do prazo ou com o comando de soltar todos.
 
 ## Limites
 
-- Vigia só o SSH e a porta-isca. Não substitui antivírus, atualizações nem um sistema completo de detecção de intrusão.
-- Varreduras que não completam a conexão não são registradas. Nelas, o endereço de origem pode ser falsificado, e o agente acabaria bloqueando inocentes.
+- **Não segura um ataque que enche a conexão com a internet** (DDoS volumétrico). Nenhum programa no próprio servidor segura, porque o tráfego já ocupou o caminho quando chega. Isso se resolve antes, no provedor ou em uma CDN. O agente cuida dos ataques que esgotam o servidor.
+- Só pune quem completa a conexão. Antes disso, o endereço de origem pode ser falsificado, e o agente acabaria bloqueando inocentes. De pedidos incompletos em massa (SYN flood) cuida o próprio Linux, com SYN cookies, ligados por padrão.
+- O Slowloris demora mais para ser percebido: de 10 a 20 segundos no Apache e cerca de um minuto no nginx, que cai para 20 segundos com `client_header_timeout 20s;` na configuração dele.
+- Muitos robôs que fazem poucos pedidos cada um, como um visitante comum, se parecem com um pico de visitas e podem passar. Também passa quem pede direito e recebe a resposta aos poucos.
+- A injeção de SQL é reconhecida pelo endereço da página. O que vai no corpo de um formulário não aparece no log. O agente não substitui um site bem programado.
+- Atrás de uma CDN ou de um proxy, quem chega ao firewall é ele, e não o visitante. O agente percebe e avisa, mas quem precisa barrar é a CDN.
+- Em um site dentro de contêiner, o agente só enxerga o log, e não as conexões.
+- Não substitui antivírus, atualizações nem um sistema completo de detecção de intrusão.
 - O bloqueio vale para o IP inteiro. Quem divide o endereço com o atacante, em uma empresa ou VPN, também fica de fora.
 - No IPv6, só o endereço exato é bloqueado, e um atacante pode ter muitos.
-- A IA pode errar. As travas limitam o estrago, e um bloqueio indevido se desfaz sozinho no fim do prazo.
+- A IA pode errar e, no meio de um ataque, um visitante pode ser confundido com um robô, sobretudo se o agente acabou de ser ligado. As travas limitam o estrago, e um bloqueio indevido se desfaz sozinho no fim do prazo.
 - O plano gratuito do VirusTotal não permite uso comercial.
 
 ## Testes
@@ -172,7 +211,9 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Os testes não acessam a internet nem alteram o firewall da máquina. O bloqueio real é testado dentro de uma rede isolada, criada só para isso.
+Os testes não acessam a internet nem alteram o firewall da máquina. O bloqueio real é testado dentro de uma rede isolada, criada só para isso. Lá, um DDoS de verdade tira um pequeno site do ar, e o agente precisa trazê-lo de volta com o ataque ainda em curso. Já em um pico de visitas, que também lota o site, ele não pode acusar ninguém, nem quem está só lendo a página.
+
+O `pyproject.toml` traz as regras de estilo e de tipos. No VS Code ou no VSCodium, com as extensões Ruff e Pylance ou BasedPyright, não deve aparecer nenhum aviso.
 
 ## Estrutura do projeto
 
@@ -180,7 +221,8 @@ Os testes não acessam a internet nem alteram o firewall da máquina. O bloqueio
 .
 ├── run_agent.py             # Inicia o agente
 ├── security_agent.py        # Recebe os eventos, pede a decisão e a executa
-├── network_monitor.py       # Sensores: log do SSH, porta-isca e encenação
+├── network_monitor.py       # Sensores: conexões, logs do site e do SSH, porta-isca e encenação
+├── traffic.py               # Reconhece enxurradas e injeção de SQL no tráfego
 ├── risk.py                  # Fatos, pontuação, regras de reserva e travas
 ├── threat_intelligence.py   # IA e reputação de IPs
 ├── firewall.py              # Bloqueio no nftables, simulação e IPs protegidos

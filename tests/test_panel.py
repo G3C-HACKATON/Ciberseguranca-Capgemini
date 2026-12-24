@@ -14,6 +14,7 @@ from notification import NotificationSystem
 from security_agent import SecurityAgent
 from storage import Storage
 from threat_intelligence import ThreatIntelligence
+from traffic import FloodMeter
 
 MAIN = str(Path(__file__).resolve().parent.parent / "main.py")
 ATTACKER = "203.0.113.5"
@@ -31,11 +32,19 @@ def live_agent():
     """Agente no mesmo banco que o painel vai abrir, já com um ataque respondido"""
     config, logger = Config(), MemoryLogger()
     storage = Storage(config.database)
-    agent = SecurityAgent(config, logger, storage, SimulatedFirewall(), NotificationSystem(config, storage, logger),
-                          ThreatIntelligence(config), workers=ImmediateWorkers())
+    agent = SecurityAgent(
+        config,
+        logger,
+        storage,
+        SimulatedFirewall(),
+        NotificationSystem(config, storage, logger),
+        ThreatIntelligence(config),
+        workers=ImmediateWorkers(),
+    )
     for port in range(12):
-        agent.submit({**parse_sshd_message(f"Failed password for root from {ATTACKER} port {port} ssh2"),
-                      "time": time.time()})
+        agent.submit(
+            {**parse_sshd_message(f"Failed password for root from {ATTACKER} port {port} ssh2"), "time": time.time()}
+        )
         agent.step()
     yield agent
     storage.close()
@@ -62,14 +71,30 @@ def test_mostra_o_que_o_agente_decidiu(panel, live_agent):
     assert "antes: registrado → em observação" in texts(panel.caption).replace("\\", "")
 
 
+def test_ataque_distribuido_ocupa_um_cartao_e_nao_esconde_o_outro_ataque(panel, live_agent):
+    bots = [f"198.51.100.{n}" for n in range(1, 16)]
+    for event in FloodMeter("sem_pedido").update(dict.fromkeys(bots, 5)):
+        live_agent.submit({**event, "time": time.time()})
+        live_agent.step()
+    panel.run()
+    assert not panel.exception
+    cards = texts(panel.markdown).replace("\\", "")
+    assert "**Ataque conjunto de 15 IPs** · cada um bloqueado por 1h" in cards
+    assert f"**{ATTACKER}** · bloqueado por 1h" in cards and "**198.51.100." not in cards
+    assert "negação de serviço" in texts(panel.caption).replace("\\", "")
+    assert {metric.label: metric.value for metric in panel.metric}["Bloqueados agora"] == "16"
+
+
 def test_a_trajetoria_nao_chama_de_bloqueado_o_que_falhou(panel, live_agent, monkeypatch):
     def refuse(ip, seconds):
         raise FirewallError("sem permissão")
+
     live_agent.unblock_ip(ATTACKER)
     monkeypatch.setattr(live_agent.firewall, "block", refuse)
     for port in range(100, 120):
-        live_agent.submit({**parse_sshd_message(f"Failed password for root from {ATTACKER} port {port} ssh2"),
-                           "time": time.time()})
+        live_agent.submit(
+            {**parse_sshd_message(f"Failed password for root from {ATTACKER} port {port} ssh2"), "time": time.time()}
+        )
         live_agent.step()
     panel.run()
     caption = texts(panel.caption).replace("\\", "")
@@ -88,10 +113,10 @@ def test_mostra_quem_decide(panel, openai, live_agent):
 
 def test_o_painel_nao_age_sozinho(panel, live_agent, commands):
     """Abrir e recarregar a página não cria eventos, decisões nem comandos"""
-    before = len(live_agent.storage.recent_events()), len(live_agent.storage.recent_decisions())
+    before = len(live_agent.storage.events_since(0)), len(live_agent.storage.recent_decisions())
     for _ in range(5):
         panel.run()
-    assert (len(live_agent.storage.recent_events()), len(live_agent.storage.recent_decisions())) == before
+    assert (len(live_agent.storage.events_since(0)), len(live_agent.storage.recent_decisions())) == before
     assert commands == []
 
 

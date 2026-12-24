@@ -13,6 +13,11 @@ MODES = ("demo", "observar", "proteger")
 EVIDENCE_WINDOW = 10 * 60
 LOGIN_FAILURE_POINTS = ((10, 70), (5, 40), (3, 15))
 DECOY_CONTACT_POINTS = ((3, 70), (1, 40))
+OPEN_CONNECTION_POINTS = ((150, 70), (50, 40))  # abertas ao mesmo tempo
+IDLE_CONNECTION_POINTS = ((10, 70), (1, 40))  # as que lotam um serviço sem completar um pedido
+REQUEST_POINTS = ((100, 70), (30, 40))  # por segundo
+DISTRIBUTED_POINTS = ((10, 30),)  # IPs na mesma enxurrada
+SQL_INJECTION_POINTS = ((3, 70), (1, 40))
 UNKNOWN_USER_POINTS = ((3, 20),)
 WATCHED_BEFORE_POINTS = 20
 ABUSEIPDB_POINTS = ((75, 20),)
@@ -35,12 +40,12 @@ class ConfigError(ValueError):
 class Config:
     """Classe para gerenciar todas as configurações do sistema"""
 
-    def __init__(self, mode=None):
+    def __init__(self, mode: str | None = None) -> None:
         load_dotenv(PROJECT_DIR / ".env")
         self._load_api_keys()
         self._load_settings(mode)
 
-    def _load_api_keys(self):
+    def _load_api_keys(self) -> None:
         """Carrega as chaves de API das variáveis de ambiente"""
         self.vt_api_key = os.getenv("VT_API_KEY")
         self.abuse_ipdb_key = os.getenv("ABUSE_IPDB_KEY")
@@ -49,7 +54,7 @@ class Config:
         self.discord_webhook = os.getenv("DISCORD_WEBHOOK")
         self.openai_api_key = os.getenv("OPENAI_API_KEY")
 
-    def _load_settings(self, mode):
+    def _load_settings(self, mode: str | None) -> None:
         """Carrega e valida o comportamento do agente"""
         self.mode = (mode or os.getenv("MODO") or "demo").strip().lower()
         if self.mode not in MODES:
@@ -63,7 +68,8 @@ class Config:
         self.demo_alerts = self._flag("ALERTAS_NA_DEMO")
         self.decoy_port = self._number("PORTA_ISCA", 2222, 65535)
         self.allow_lan_block = self._flag("BLOQUEAR_REDE_LOCAL")
-        self.protected_ips = [item.strip() for item in os.getenv("IPS_PROTEGIDOS", "").split(",") if item.strip()]
+        self.site_logs = self._list("LOG_DO_SITE")
+        self.protected_ips = self._list("IPS_PROTEGIDOS")
         for item in self.protected_ips:
             try:
                 ipaddress.ip_network(item, strict=False)
@@ -76,14 +82,18 @@ class Config:
         self.log_file = folder / "logs" / f"{self.mode}.log"
 
     @staticmethod
-    def _number(name, default, maximum):
+    def _number(name: str, default: int, maximum: int) -> int:
         text = (os.getenv(name) or str(default)).strip()
         if not text.isdecimal() or int(text) > maximum:
             raise ConfigError(f"{name} deve ser um número de 0 a {maximum}. Está como '{text}'.")
         return int(text)
 
     @staticmethod
-    def _flag(name):
+    def _list(name: str) -> list[str]:
+        return [item.strip() for item in os.getenv(name, "").split(",") if item.strip()]
+
+    @staticmethod
+    def _flag(name: str) -> bool:
         value = (os.getenv(name) or "nao").strip().lower()
         if value not in ("sim", "nao", "não"):
             raise ConfigError(f"{name} deve ser 'sim' ou 'nao'. Está como '{value}'.")

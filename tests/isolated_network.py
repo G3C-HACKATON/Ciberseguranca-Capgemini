@@ -2,11 +2,15 @@
 
 De um lado fica "a casa", onde o agente trabalha. Do outro, "a rua", que faz o papel da internet.
 """
+
+import contextlib
 import os
 import socket
 import subprocess
 import sys
+import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -14,40 +18,119 @@ sys.path.insert(0, str(PROJECT))
 
 from firewall import NftFirewall
 from storage import Storage
+from traffic import read_services
 
 HOME, ATTACKER, NEIGHBOR = "45.33.32.1", "45.33.32.156", "45.33.32.157"
 HOME6, ATTACKER6 = "2600:3c01::1", "2600:3c01::156"
+BOTS = [f"45.33.32.{n}" for n in range(180, 210)]
 PORT = 2222
+
+# Programas que rodam do lado da rua. Os dois primeiros argumentos são o endereço da casa e a porta
+VISIT = """
+import socket, sys
+socket.create_connection((sys.argv[1], int(sys.argv[2])), 0.5, (sys.argv[3], 0))
+"""
+BROWSE = r"""
+import socket, sys
+with socket.create_connection((sys.argv[1], int(sys.argv[2])), 1, (sys.argv[3], 0)) as site:
+    site.sendall(b"GET / HTTP/1.0\r\n\r\n")
+    sys.exit(not site.recv(64))
+"""
+OCCUPY = r"""
+import socket, sys, time
+request, live = sys.argv[4].encode(), {source: [] for source in sys.argv[5:]}
+unfinished, last_piece = request and not request.endswith(b"\r\n\r\n"), time.time()
+def waiting(connection):
+    try:
+        if drip:
+            connection.send(b"a: 1\r\n")
+        connection.recv(1024)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    connection.close()
+while True:
+    drip = unfinished and time.time() - last_piece > 1
+    last_piece = time.time() if drip else last_piece
+    for source, opened in live.items():
+        opened[:] = filter(waiting, opened)
+        for _ in range(min(3, int(sys.argv[3]) - len(opened))):  # aos poucos, para haver lugar para todos
+            try:
+                opened.append(socket.create_connection((sys.argv[1], int(sys.argv[2])), 0.1, (source, 0)))
+                opened[-1].sendall(request)
+                opened[-1].setblocking(False)
+            except OSError:
+                break
+    time.sleep(0.05)
+"""
 
 
 class Street:
     """A internet de mentira, em uma segunda rede ligada à casa por um cabo virtual"""
 
     def __init__(self):
-        self._process = subprocess.Popen(["unshare", "--net", "sh", "-c", "echo pronto; exec sleep 60"],
-                                         stdout=subprocess.PIPE)
+        self._process = subprocess.Popen(
+            ["unshare", "--net", "sh", "-c", "echo pronto; exec sleep 60"], stdout=subprocess.PIPE
+        )
         self._process.stdout.readline()
-        self._run("ip link set lo up", "ip link add casa type veth peer name rua",
-                  f"ip link set rua netns {self._process.pid}", f"ip addr add {HOME}/24 dev casa",
-                  f"ip addr add {HOME6}/64 dev casa nodad", "ip link set casa up")
+        self._run(
+            "ip link set lo up",
+            "ip link add casa type veth peer name rua",
+            f"ip link set rua netns {self._process.pid}",
+            f"ip addr add {HOME}/24 dev casa",
+            f"ip addr add {HOME6}/64 dev casa nodad",
+            "ip link set casa up",
+        )
         self._enter = ["nsenter", "--net", f"--target={self._process.pid}"]
-        self._run(f"ip addr add {ATTACKER}/24 dev rua", f"ip addr add {NEIGHBOR}/24 dev rua",
-                  f"ip addr add {ATTACKER6}/64 dev rua nodad", "ip link set rua up", prefix=self._enter)
+        self._run(
+            f"ip addr add {ATTACKER}/24 dev rua",
+            f"ip addr add {NEIGHBOR}/24 dev rua",
+            f"ip addr add {ATTACKER6}/64 dev rua nodad",
+            *(f"ip addr add {bot}/24 dev rua" for bot in BOTS),
+            "ip link set rua up",
+            prefix=self._enter,
+        )
 
     @staticmethod
     def _run(*commands, prefix=()):
         for command in commands:
             subprocess.run([*prefix, *command.split()], check=True)
 
+    def _start(self, code, home, *args, **options):
+        command = [*self._enter, sys.executable, "-c", code, home, str(PORT), *args]
+        return subprocess.Popen(command, stderr=subprocess.DEVNULL, **options)
+
     def visit(self, source):
         """Tenta se conectar à casa a partir deste IP e diz se conseguiu"""
-        code = "import socket, sys; socket.create_connection((sys.argv[2], int(sys.argv[3])), 0.5, (sys.argv[1], 0))"
-        home = HOME6 if ":" in source else HOME
-        return subprocess.run([*self._enter, sys.executable, "-c", code, source, home, str(PORT)],
-                              stderr=subprocess.DEVNULL).returncode == 0
+        return self._start(VISIT, HOME6 if ":" in source else HOME, source).wait() == 0
+
+    def browse(self, source):
+        """Pede uma página ao site da casa e diz se ela veio"""
+        return self._start(BROWSE, HOME, source).wait() == 0
+
+    def occupy(self, sources, connections, request=""):
+        """Mantém tantas conexões a partir de cada IP e reabre as que acabam.
+
+        Sem pedido algum, é um TCP flood. Com um pedido sem fim, é um Slowloris: manda mais um pedaço a cada segundo.
+        """
+        return self._start(OCCUPY, HOME6 if ":" in sources[0] else HOME, str(connections), request, *sources)
 
     def close(self):
         self._process.kill()
+
+
+def wait_for(condition):
+    for _ in range(100):
+        if condition():
+            return
+        time.sleep(0.1)
+    raise AssertionError("não aconteceu a tempo")
+
+
+def visitors():
+    """Quantas conexões cada IP mantém com a casa"""
+    return sum((service.visitors for service in read_services().values()), Counter())
 
 
 def check_firewall(street):
@@ -63,11 +146,12 @@ def check_firewall(street):
     time.sleep(2)
     assert street.visit(ATTACKER) and not firewall.is_blocked(ATTACKER), "o kernel deveria ter liberado sozinho"
 
+    firewall.block(ATTACKER, 100)
     firewall.block(ATTACKER6, 100)
-    assert not street.visit(ATTACKER6)
-    firewall.unblock(ATTACKER6)
-    firewall.unblock(ATTACKER6)  # repetir não é erro
-    assert street.visit(ATTACKER6)
+    assert not street.visit(ATTACKER) and not street.visit(ATTACKER6)
+    firewall.unblock(ATTACKER, ATTACKER6)
+    firewall.unblock(ATTACKER, ATTACKER6)  # repetir não é erro
+    assert street.visit(ATTACKER) and street.visit(ATTACKER6)
 
     firewall.block(ATTACKER, 100)
     firewall.restore({NEIGHBOR: 100})
@@ -81,6 +165,14 @@ def check_firewall(street):
     firewall.clear()
     firewall.clear()
     assert street.visit(ATTACKER)
+
+    clients = [street.occupy([source], 5) for source in (ATTACKER, ATTACKER6, NEIGHBOR)]
+    wait_for(lambda: all(visitors()[source] >= 5 for source in (ATTACKER, ATTACKER6, NEIGHBOR)))
+    firewall.block(ATTACKER, 100)
+    firewall.block(ATTACKER6, 100)
+    assert set(visitors()) == {NEIGHBOR}, "bloquear deveria derrubar o que já estava aberto"
+    for client in clients:
+        client.kill()
     server.close()
 
 
@@ -90,13 +182,6 @@ def check_agent(street):
     command = [sys.executable, "run_agent.py"]
     storage = Storage(Path(os.environ["PASTA_DADOS"]) / "dados" / "proteger.db")
     firewall = NftFirewall()
-
-    def wait_for(condition):
-        for _ in range(100):
-            if condition():
-                return
-            time.sleep(0.1)
-        raise AssertionError("não aconteceu a tempo")
 
     def start(**changes):
         process = subprocess.Popen(command, cwd=PROJECT, env={**environment, **changes})
@@ -134,9 +219,85 @@ def check_agent(street):
     assert not firewall.is_blocked(NEIGHBOR) and not storage.active_blocks()
 
 
+def open_small_site(queue, seconds_per_page=0):
+    """Um site como o Apache: atende vinte por vez, e os outros esperam em uma fila com tantos lugares"""
+    server = socket.create_server(("", PORT), family=socket.AF_INET6, dualstack_ipv6=True, backlog=queue)
+
+    def attend():
+        while True:
+            connection = server.accept()[0]
+            with connection, contextlib.suppress(OSError):
+                connection.settimeout(5)
+                request = b""
+                while not request.endswith(b"\r\n\r\n"):
+                    piece = connection.recv(1024)
+                    if not piece:
+                        break
+                    request += piece
+                else:
+                    time.sleep(seconds_per_page)
+                    connection.sendall(b"HTTP/1.0 200 OK\r\n\r\nola")
+
+    for _ in range(20):
+        threading.Thread(target=attend, daemon=True).start()
+
+
+def start_agent():
+    environment = {**os.environ, "MODO": "proteger", "PORTA_ISCA": "0"}
+    agent = subprocess.Popen([sys.executable, "run_agent.py"], cwd=PROJECT, env=environment)
+    return agent, Storage(Path(os.environ["PASTA_DADOS"]) / "dados" / "proteger.db")
+
+
+def check_flood(street):
+    """Um ataque distribuído (DDoS) tira o site do ar. O agente é ligado, e o site volta com o ataque ainda em curso.
+
+    Metade dos robôs fica calada, e a outra metade faz pedidos que nunca terminam. Cada um consegue poucas conexões,
+    porque o site não tem lugar para mais. Contar por IP não bastaria.
+    """
+    open_small_site(queue=400)
+    assert street.browse(NEIGHBOR)
+    attacks = [street.occupy(BOTS[::2], 40), street.occupy(BOTS[1::2], 40, "GET / HTTP/1.0\r\n")]
+    wait_for(lambda: visitors().total() >= 400)
+    assert not street.browse(NEIGHBOR), "o ataque deveria ter derrubado o site"
+    assert max(visitors().values()) < 50
+
+    agent, storage = start_agent()
+    wait_for(lambda: {block["ip"] for block in storage.active_blocks()} == set(BOTS))
+    assert street.browse(NEIGHBOR), "o site deveria ter voltado"
+    assert not set(visitors()) & set(BOTS)
+    alerts = storage.recent_alerts()
+    assert len(alerts) == 1 and "ataque conjunto de" in alerts[0]["message"]
+    for attack in attacks:
+        assert attack.poll() is None, "o ataque deveria continuar"
+        attack.kill()
+    agent.terminate()
+    assert agent.wait(10) == 0
+
+
+def check_peak(street):
+    """Um pico de visitas também lota o site. Como todos pedem uma página, ninguém é acusado.
+
+    Nem depois, quando eles estão lendo e só restam as conexões que o navegador deixa de reserva, sem pedir nada.
+    """
+    open_small_site(queue=100, seconds_per_page=0.2)
+    agent, storage = start_agent()
+    sensors = lambda: (storage.get_state("agent") or {"sensors": {}})["sensors"]
+    for request in ("GET / HTTP/1.0\r\n\r\n", ""):
+        crowd = street.occupy(BOTS, 12, request)
+        wait_for(lambda: visitors().total() >= 100)
+        wait_for(lambda: sensors().get("conexões abertas") == f"serviço lotado na porta {PORT}")
+        time.sleep(3)  # tempo de sobra para acusar alguém: no ataque, basta um segundo
+        assert sensors()["conexões abertas"].startswith("serviço lotado") and crowd.poll() is None
+        assert not storage.recent_decisions()
+        crowd.kill()
+    agent.terminate()
+    assert agent.wait(10) == 0
+
+
 if __name__ == "__main__":
     simulated_internet = Street()
     try:
-        {"firewall": check_firewall, "agent": check_agent}[sys.argv[1]](simulated_internet)
+        scenarios = {"firewall": check_firewall, "agent": check_agent, "flood": check_flood, "peak": check_peak}
+        scenarios[sys.argv[1]](simulated_internet)
     finally:
         simulated_internet.close()
