@@ -151,8 +151,9 @@ class SimulatedFirewall:
     def block(self, ip: str, seconds: float) -> None:
         self._expires[normalize_ip(ip)] = self._clock() + seconds
 
-    def unblock(self, ip: str) -> None:
-        self._expires.pop(normalize_ip(ip), None)
+    def unblock(self, *ips: str) -> None:
+        for ip in ips:
+            self._expires.pop(normalize_ip(ip), None)
 
     def is_blocked(self, ip: str) -> bool:
         return self._expires.get(normalize_ip(ip), 0) > self._clock()
@@ -200,8 +201,8 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
             self._run(self.STRUCTURE, *self._removal(ip), self._element("add", ip, seconds))
         self._drop_connections(ip)
 
-    def unblock(self, ip: str) -> None:
-        self._run(self.STRUCTURE, *self._removal(ip))
+    def unblock(self, *ips: str) -> None:
+        self._run(self.STRUCTURE, *(command for ip in ips for command in self._removal(ip)))
 
     def is_blocked(self, ip: str) -> bool:
         try:

@@ -183,15 +183,19 @@ class SecurityAgent:
                 self.logger.log_activity("A IA voltou a decidir", "success")
 
     def _expire(self) -> None:
-        for ip in self.storage.expire_blocks():
-            self.logger.log_activity(f"🔓 {ip} liberado: o prazo do bloqueio terminou")
-            with self._lock:
-                self._decided.pop(ip, None)  # se ele voltar, merece uma nova decisão, mesmo com a mesma evidência
+        expired = self.storage.expire_blocks()
+        if expired:
             try:
-                self.firewall.unblock(ip)  # o prazo no kernel para de correr enquanto a máquina está suspensa
+                # O kernel também conta o prazo, mas para enquanto a máquina está suspensa. Os bloqueios de um ataque
+                # grande vencem juntos, e soltar um por vez deixaria a defesa parada
+                self.firewall.unblock(*expired)
             except FirewallError as e:
-                self.logger.log_activity(f"O firewall não liberou {ip}: {e}", "error")
+                self.logger.log_activity(f"O firewall não liberou os bloqueios vencidos: {e}", "error")
+        for ip in expired:
+            self.logger.log_activity(f"🔓 {ip} liberado: o prazo do bloqueio terminou")
         with self._lock:
+            for ip in expired:
+                self._decided.pop(ip, None)  # se ele voltar, merece uma nova decisão, mesmo com a mesma evidência
             limit = self._clock() - EVIDENCE_WINDOW
             self._decided = {ip: last for ip, last in self._decided.items() if last[0] >= limit}
 
