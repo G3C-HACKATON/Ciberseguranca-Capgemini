@@ -43,7 +43,7 @@ pip install -r requirements.txt
 
 Para utilizar todas as funcionalidades:
 
-1. Configure sua chave de API OpenAI em `config.py` para habilitar o LLM
+1. Copie `.env.example` para `.env` e preencha suas chaves de API (o `.env` não vai para o Git)
 2. Execute o aplicativo com permissões de administrador para permitir modificações no firewall
 3. Opcional: Configure um honeypot real em sua rede para redirecionamento efetivo
 
