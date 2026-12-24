@@ -20,6 +20,7 @@ DISTRIBUTED_POINTS = ((10, 30),)  # IPs na mesma enxurrada
 SQL_INJECTION_POINTS = ((3, 70), (1, 40))
 UNKNOWN_USER_POINTS = ((3, 20),)
 WATCHED_BEFORE_POINTS = 20
+DURING_DDOS_POINTS = 20  # só para quem tenta invadir: quem visita o site não tem culpa do ataque dos outros
 ABUSEIPDB_POINTS = ((75, 20),)
 VIRUSTOTAL_POINTS = ((3, 10),)
 MEDIUM_SCORE = 40

@@ -25,6 +25,7 @@ from risk import (
     collect_facts,
     is_distributed,
     max_block_minutes,
+    reveals_ddos,
     rule_decision,
 )
 from storage import Storage
@@ -85,6 +86,7 @@ class SecurityAgent:
         self._trials: dict[AttackType, threading.Lock] = {kind: threading.Lock() for kind in ATTACK_TYPES}
         self._distributed_alerts: dict[Action, float] = {}  # ação → quando se avisou de um ataque distribuído
         self._syn_flood = (0.0, True)  # último SYN flood: (quando, se o Linux o continha)
+        self._last_ddos = 0.0
         self._last_heartbeat = self._last_cleanup = self._last_purge = 0.0
         self._last_ai_check = clock()
         self._ai_problem: str | None = None
@@ -205,6 +207,8 @@ class SecurityAgent:
 
     def handle_event(self, event: dict[str, Any]) -> None:
         """Guarda o evento e avalia se ele muda o que se sabe sobre o IP"""
+        if reveals_ddos(event):
+            self._last_ddos = event["time"]
         if event["kind"] == "syn_flood":
             self._report_syn_flood(event)
             return
@@ -240,6 +244,7 @@ class SecurityAgent:
         return collect_facts(
             self._recent_events(ip),
             local_network=is_local_network(ip),
+            during_ddos=now - self._last_ddos <= EVIDENCE_WINDOW,
             watched_before=bool(watched and watched["since"] < now - EVIDENCE_WINDOW),
             previous_blocks=self.storage.count_blocks(ip, now - HISTORY_DAYS * DAY),
             reputation=self.storage.reputation(ip),

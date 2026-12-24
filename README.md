@@ -48,7 +48,7 @@ sensores → fatos → IA decide → travas → ação → painel e alertas
 
 1. **Sensores.** O agente mede as conexões abertas, lê os logs do site e do SSH e mantém a porta-isca, na 2222, que ninguém legítimo tem motivo para procurar.
 2. **Fatos.** O que cada IP fez nos últimos 10 minutos vira números: quantas conexões, requisições e falhas de login, em que ritmo, com quantos outros IPs, com que reputação.
-3. **Decisão.** A IA recebe os números e escolhe: **registrar** o que parece inofensivo, **observar** o que é suspeito ou **bloquear** o que é claramente um ataque. Se a situação do IP piora, ela decide de novo. Num ataque de muitos IPs, ela julga um deles, e a decisão vale para todos os que têm a mesma evidência.
+3. **Decisão.** A IA recebe os números e escolhe: **registrar** o que parece inofensivo, **observar** o que é suspeito ou **bloquear** o que é claramente um ataque. Se a situação do IP piora, ela decide de novo. Num ataque de muitos IPs, ela julga um deles, e a decisão vale para todos os que têm a mesma evidência. Como um DDoS pode ser só a distração, quem tenta invadir enquanto ele acontece é tratado com mais rigor.
 4. **Travas.** Limites fixos valem para qualquer decisão, venha da IA ou das regras.
 
 O `MODO`, no `.env`, define o que é real:
@@ -82,6 +82,7 @@ Assumem quando a IA está sem chave, falha, demora mais de 10 segundos ou atinge
 | 3, 5 ou 10 falhas de login | 15, 40 ou 70 |
 | 1 ou 3 contatos com a porta-isca | 40 ou 70 |
 | 3 usuários inexistentes tentados | +20 |
+| Tentar entrar, injetar SQL ou tocar na porta-isca durante um DDoS de outros IPs | +20 |
 | Já estava em observação por um incidente anterior | +20 |
 | Confiança de abuso a partir de 75% no AbuseIPDB | +20 |
 | 3 detecções no VirusTotal | +10 |
