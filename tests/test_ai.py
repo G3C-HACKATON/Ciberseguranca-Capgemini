@@ -1,6 +1,7 @@
 """A IA decide, dentro das travas, e a defesa continua quando ela falha"""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -135,10 +136,72 @@ def test_teto_de_consultas_por_hora(openai, agent, attack, storage, clock):
     assert agent.threat_intel.ai_problem is None
 
 
-def test_ataque_de_muitos_ips_nao_espera_pela_ia(openai, agent, attack, storage):
-    agent._deciding.update(f"198.51.100.{n}" for n in range(9))
-    attack(3)
-    assert openai.requests == [] and storage.recent_decisions()[0]["author"] == "regras"
+BOTS = [f"198.51.100.{n}" for n in range(1, 31)]
+
+
+def test_a_ia_julga_uma_vez_o_ataque_distribuido_inteiro(openai, ddos, storage):
+    openai.answer.update(tipo_de_ataque="negação de serviço", justificativa="Trinta IPs esgotam o servidor.")
+    ddos(BOTS)
+    decisions = storage.recent_decisions(100)
+    assert len(openai.requests) == 1 and openai.question()["fatos"]["ips_na_mesma_enxurrada"] == 30
+    assert len(storage.active_blocks()) == 30
+    assert {(d["author"], d["action"], d["outcome"]) for d in decisions} == {("ia", "bloquear", "bloqueado por 2h")}
+    assert decisions[-1]["justification"] == "Trinta IPs esgotam o servidor."
+    assert decisions[0]["justification"] == "Mesmo ataque que a IA acabou de julgar. Trinta IPs esgotam o servidor."
+
+
+def test_quem_chega_durante_o_julgamento_espera_por_ele(openai, agent, storage, clock):
+    """Com threads de verdade: nem uma consulta por IP, nem regras passando na frente da IA"""
+    from traffic import FloodMeter
+
+    openai.delay = 0.3
+    agent._workers = ThreadPoolExecutor(4)
+    for event in FloodMeter("sem_pedido", clock).update(dict.fromkeys(BOTS, 5)):
+        agent.submit({**event, "time": clock()})
+    for _ in BOTS:
+        agent.step()
+    agent._workers.shutdown(wait=True)
+    assert len(openai.requests) == 1 and len(storage.active_blocks()) == 30
+    assert {decision["author"] for decision in storage.recent_decisions(100)} == {"ia"}
+
+
+def test_se_a_ia_falha_no_ataque_distribuido_as_regras_decidem_por_todos(openai, ddos, storage):
+    """Sem isto, cada IP esperaria a própria falha, e o serviço ficaria fora do ar por minutos"""
+    openai.failure = (500, None)
+    ddos(BOTS)
+    assert len(openai.requests) == 1 and len(storage.active_blocks()) == 30
+    assert {decision["author"] for decision in storage.recent_decisions(100)} == {"regras"}
+
+
+def test_o_julgamento_vale_por_um_minuto(openai, ddos, clock):
+    ddos(BOTS[:15])
+    clock.advance(60)
+    ddos(BOTS[15:])
+    assert len(openai.requests) == 1
+    clock.advance(1)
+    ddos([f"192.0.2.{n}" for n in range(1, 16)])
+    assert len(openai.requests) == 2
+
+
+def test_quem_e_protegido_nao_serve_de_exemplo_para_o_julgamento(openai, ddos, storage):
+    """A IA sabe que não pode bloquear a máquina da rede local. Se ela fosse o exemplo, os outros escapariam"""
+    openai.answer.update(acao="bloquear")
+    ddos(["192.168.0.77", *BOTS])
+    assert openai.question(0)["bloqueio_maximo_em_minutos"] > 0
+    assert {block["ip"] for block in storage.active_blocks()} == set(BOTS)
+    assert "rede local" in storage.recent_decisions(1, "192.168.0.77")[0]["adjustment"]
+
+
+def test_ataque_que_a_ia_so_mandou_observar_e_julgado_de_novo_se_piorar(openai, agent, storage, attack):
+    openai.answer["acao"] = "monitorar"
+    agent._deciding.update(BOTS[:9])  # como se outros nove IPs já esperassem uma decisão
+    attack(5, ip="203.0.113.1")
+    asked = len(openai.requests)
+    attack(5, ip="203.0.113.2")
+    assert len(openai.requests) == asked, "mesma evidência, mesma decisão"
+    openai.answer["acao"] = "bloquear"
+    attack(5, ip="203.0.113.1")
+    assert len(openai.requests) == asked + 1 and agent.firewall.is_blocked("203.0.113.1")
 
 
 def test_ataque_que_insiste_e_reavaliado(openai, agent, attack):

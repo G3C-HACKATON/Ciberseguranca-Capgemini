@@ -62,13 +62,14 @@ class NotificationSystem:
         self.logger = logger
         self._quota = Quota(ALERTS_PER_MINUTE, 60)
 
-    def notify_threat(self, ip: str, decision: Decision, outcome: str) -> None:
+    def notify_threat(self, ip: str, decision: Decision, outcome: str, attackers: int = 1) -> None:
         """Monta o alerta, envia aos canais configurados e registra o resultado no painel"""
         author = "regras de reserva"
         if decision.author == "ia":
             author = f"IA, com {decision.confidence}% de confiança"
+        crowd = f" (ataque conjunto de {attackers} IPs)" if attackers > 1 else ""
         message = (
-            f"🚨 {ip}: {decision.attack_type}\n"
+            f"🚨 {ip}: {decision.attack_type}{crowd}\n"
             f"Ação: {outcome}\n"
             f"Decidido por: {author}\n"
             f"Motivo: {decision.justification}"

@@ -46,6 +46,16 @@ tem explicação inocente.
 continuasse.
 
 Como interpretar os fatos:
+- Um visitante comum abre poucas conexões e faz poucos pedidos por segundo. Dezenas podem ser muita gente atrás do \
+mesmo endereço, como em uma empresa ou operadora de celular. Centenas esgotam o servidor e tiram o serviço do ar.
+- Quem visita um site faz o pedido inteiro assim que se conecta. Conexões sem um pedido completo só ocupam lugar, e \
+esse fato só aparece quando elas já são a maior parte do movimento de um serviço lotado. Então é ataque, mesmo que o \
+IP tenha uma única.
+- Muitos IPs na mesma enxurrada, sem completar pedidos ou pedindo demais, são um ataque distribuído (DDoS). O serviço \
+só volta quando todos são cortados, mesmo que cada um pareça pequeno sozinho, e a sua decisão vale para todos eles. \
+Se só têm dezenas de conexões, pode ser um pico de visitas.
+- Injeção de SQL é a tentativa de ler ou alterar o banco de dados do site por dentro do endereço da página. Uma só pode \
+ser coincidência com o texto de uma busca. Várias, ou de mais de uma técnica, são ataque.
 - A porta-isca é um serviço falso, sem uso legítimo. Um contato pode ser engano ou varredura genérica. Vários indicam \
 reconhecimento ou ataque.
 - Tentativas com poucos segundos de intervalo, ou contra vários usuários, indicam um programa. Poucas falhas \

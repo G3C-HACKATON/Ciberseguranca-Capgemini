@@ -1,16 +1,27 @@
 import json
+import os
 import socket
 import struct
 import subprocess
 import sys
 import threading
+from collections import Counter
 
 import pytest
 
 import network_monitor
 from conftest import REAL_POPEN
-from network_monitor import DecoySensor, DemoSensor, NetworkMonitor, SSHLogSensor, parse_sshd_message
+from network_monitor import (
+    ConnectionSensor,
+    DecoySensor,
+    DemoSensor,
+    NetworkMonitor,
+    SiteLogSensor,
+    SSHLogSensor,
+    parse_sshd_message,
+)
 from risk import assess, collect_facts
+from traffic import SiteLog
 
 
 @pytest.mark.parametrize(
@@ -102,11 +113,15 @@ def test_nome_livre_vira_codigo():
     assert event["details"]["user"].startswith("desconhecido-") and "senha" not in str(event)
 
 
-def test_todas_as_cenas_da_demo_passam_pela_leitura_real():
+def test_todas_as_cenas_da_demo_passam_pela_leitura_real(clock, monkeypatch):
     received = []
     sensor = DemoSensor(received.append, lambda ip: False, type("Log", (), {"log_activity": lambda *a: None})())
-    stop = type("Stop", (), {"wait": lambda self, seconds: False})()
+    stop = type("Stop", (), {"wait": lambda self, seconds: clock.advance(seconds)})()
+    monkeypatch.setattr(network_monitor, "SiteLog", lambda: SiteLog(clock))
     scenes = [
+        sensor._distributed_flood,
+        sensor._sql_injection,
+        sensor._request_flood,
         sensor._typing_mistake,
         sensor._scan,
         sensor._brute_force,
@@ -118,7 +133,27 @@ def test_todas_as_cenas_da_demo_passam_pela_leitura_real():
         before = len(received)
         sensor._play(scene, stop)
         assert len(received) > before, scene.__doc__
-    assert {event["kind"] for event in received} == {"login_falhou", "login_aceito", "porta_isca"}
+    kinds = {"login_falhou", "login_aceito", "porta_isca", "enxurrada", "injecao_sql"}
+    assert {event["kind"] for event in received} == kinds
+
+
+def test_a_encenacao_do_ddos_so_termina_quando_todos_sao_barrados():
+    """Quem já foi bloqueado para de aparecer, como na medição real, e os outros continuam atacando"""
+    blocked, received = set(), []
+
+    def block_half(event):
+        received.append(event)
+        if event["kind"] == "enxurrada" and len(blocked) < 8:
+            blocked.add(event["ip"])
+
+    sensor = DemoSensor(block_half, blocked.__contains__, type("Log", (), {"log_activity": lambda *a: None})())
+    sensor._play(sensor._distributed_flood, type("Stop", (), {"wait": lambda self, seconds: False})())
+    logins = [event for event in received if event["kind"] == "login_falhou"]
+    assert len(logins) == 12 and len({event["ip"] for event in received if event["kind"] == "enxurrada"}) == 15
+    received.clear()
+    sensor._is_blocked = lambda ip: True
+    sensor._play(sensor._distributed_flood, type("Stop", (), {"wait": lambda self, seconds: False})())
+    assert received == []
 
 
 def test_sensor_que_falha_e_reiniciado_sem_afetar_os_outros(monkeypatch):
@@ -214,23 +249,111 @@ def test_leitura_interrompida_vira_erro_para_ser_reiniciada(ssh_sensor):
         sensor.run(threading.Event())
 
 
-def test_falha_ao_iniciar_nao_deixa_o_leitor_do_log_aberto(ssh_sensor, monkeypatch):
+def test_falha_na_leitura_nao_deixa_o_leitor_do_log_aberto(ssh_sensor, monkeypatch):
     """O sensor tenta de novo a cada dez segundos: um leitor esquecido por vez se acumularia sem fim"""
     sensor, write, *_ = ssh_sensor
-    write()
+    write("uma linha")
     readers = []
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: readers.append(REAL_POPEN(*a, **k)) or readers[-1])
-
-    def fail():
-        raise subprocess.TimeoutExpired("systemctl", 30)
-
-    monkeypatch.setattr(sensor, "_ssh_is_running", fail)
+    monkeypatch.setattr(sensor, "_read", lambda lines: 1 / 0)
     try:
-        with pytest.raises(subprocess.TimeoutExpired):
+        with pytest.raises(ZeroDivisionError):
             sensor.run(threading.Event())
         assert readers[0].poll() is not None, "o leitor continuou rodando"
     finally:
         readers[0].kill()
+
+
+def nobody(ip):
+    """De nenhum IP se espera muito volume"""
+    return False
+
+
+INJECTION = '45.33.32.156 - - [23/Dec/2026:10:00:00 -0300] "GET /?id=1+UNION+SELECT+1,2 HTTP/1.1" 200 5 "-" "x"\n'
+
+
+def test_acompanha_o_log_do_site_mesmo_quando_o_arquivo_e_trocado(monkeypatch, tmp_path):
+    monkeypatch.setattr(subprocess, "Popen", REAL_POPEN)
+    monkeypatch.setattr(SiteLogSensor, "RECHECK_SECONDS", 0.05)
+    log, received, arrived = tmp_path / "access.log", [], threading.Semaphore(0)
+    sensor = SiteLogSensor(lambda event: (received.append(event), arrived.release()), nobody, [str(log)])
+    monitor = NetworkMonitor([sensor], type("Log", (), {"log_activity": lambda *a: None})())
+
+    def wait_until(condition):
+        for _ in range(250):
+            if condition():
+                return
+            threading.Event().wait(0.02)
+        raise AssertionError(sensor.status)
+
+    def write_until_seen():
+        """Repete a linha porque o leitor leva um instante para abrir o arquivo"""
+        for _ in range(50):
+            with log.open("a") as file:
+                file.write(INJECTION)
+            if arrived.acquire(timeout=0.1):
+                return
+        raise AssertionError("a linha não chegou")
+
+    monitor.start()
+    wait_until(lambda: sensor.status == "nenhum encontrado, aguardando")
+    log.write_text(INJECTION * 100)  # um site instalado depois, já com histórico
+    wait_until(lambda: sensor.status == "ativo")
+    write_until_seen()
+    assert len(received) < 50, "o histórico não deveria contar"
+    log.rename(tmp_path / "access.log.1")
+    write_until_seen()
+    monitor.stop()
+    assert {event["ip"] for event in received} == {"45.33.32.156"}
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="o root lê qualquer arquivo")
+def test_explica_quando_falta_permissao_para_ler_o_log_do_site(tmp_path):
+    log = tmp_path / "access.log"
+    log.touch(mode=0o000)
+    sensor = SiteLogSensor(print, nobody, [str(tmp_path / "outro.log"), str(log)])
+    stop = threading.Event()
+    stop.set()
+    sensor.run(stop)
+    assert sensor.status == f"sem acesso a {log}"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="lê /proc/net/tcp")
+def test_percebe_uma_enxurrada_de_conexoes_de_verdade(monkeypatch):
+    received, measured = [], threading.Semaphore(0)
+
+    def update(self, services):
+        measured.release()
+        return Counter({"127.0.0.9": 3})
+
+    monkeypatch.setattr(network_monitor.IdleMeter, "update", update)
+    sensor = ConnectionSensor(received.append, nobody)
+    with socket.create_server(("127.0.0.1", 0), backlog=200) as server:
+        address = server.getsockname()
+        visits = [socket.create_connection(address, 5, source_address=("127.0.0.2", 0)) for _ in range(160)]
+        finish = run_sensor(sensor)
+        assert measured.acquire(timeout=5) and measured.acquire(timeout=5)
+        finish()
+        for visitor in visits:
+            visitor.close()
+    assert [(event["ip"], event["details"]) for event in received] == [
+        ("127.0.0.2", {"measure": "conexoes", "amount": 160, "ips": 1}),
+        ("127.0.0.9", {"measure": "sem_pedido", "amount": 3, "ips": 1}),
+    ]
+    assert "time" in received[0] and sensor.status == f"serviço lotado na porta {address[1]}"
+
+
+@pytest.mark.parametrize(
+    "program, status", [("/usr/sbin/ss", "ativo"), (None, "parcial: sem o programa ss, não percebe um DDoS")]
+)
+def test_avisa_se_nao_consegue_perceber_um_ddos(monkeypatch, program, status):
+    stop = threading.Event()
+    monkeypatch.setattr(stop, "wait", lambda timeout: stop.set())
+    monkeypatch.setattr("shutil.which", lambda name, path: program)
+    monkeypatch.setattr(network_monitor, "read_services", dict)
+    sensor = ConnectionSensor(print, nobody)
+    sensor.run(stop)
+    assert sensor.status == status
 
 
 @pytest.fixture

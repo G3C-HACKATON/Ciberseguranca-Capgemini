@@ -10,16 +10,18 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from firewall import DEMO_NETWORKS, normalize_ip
+from firewall import DEMO_NETWORKS, normalize_ip, system_program
 from logger import SecurityLogger
 from risk import COMMON_TARGETS
+from traffic import FloodMeter, IdleMeter, IPFilter, SiteLog, read_services
 
 Emit = Callable[[dict[str, Any]], None]  # como o sensor entrega cada evento ao agente
-Scene = Iterator[tuple[float, str | dict[str, Any]]]  # segundos de espera e a linha de log ou o evento que vem depois
+Scene = Iterator[tuple[float, list[dict[str, Any]]]]  # segundos de espera e os eventos que vêm depois
 
 _ADDRESS = r"(?P<ip>\S+) port (?P<port>\d+)"
 _FAILED = r"Failed (?:password|keyboard-interactive/pam)"
@@ -99,6 +101,29 @@ def _guess_protocol(data: bytes) -> str:
     return "outro"
 
 
+def _follow(command: Sequence[str], stop: threading.Event, read: Callable[[list[bytes]], None]) -> None:
+    """Executa um programa que acompanha um log e entrega as linhas assim que chegam, ou nenhuma a cada segundo"""
+    # Em sessão própria, um Ctrl+C no terminal não encerra a leitura antes do agente
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, start_new_session=True
+    )
+    assert process.stdout  # com stdout=PIPE, sempre existe
+    try:
+        pending = b""
+        while not stop.is_set():
+            lines: list[bytes] = []
+            if select.select([process.stdout], [], [], 1)[0]:
+                data = os.read(process.stdout.fileno(), 65536)
+                if not data:
+                    raise RuntimeError("a leitura do log terminou")
+                *lines, pending = (pending + data).split(b"\n")
+            read(lines)
+    finally:
+        process.kill()
+        process.wait()
+        process.stdout.close()
+
+
 class SSHLogSensor:
     """Acompanha as tentativas de login pelo log do servidor SSH"""
 
@@ -119,27 +144,8 @@ class SSHLogSensor:
 
     def run(self, stop: threading.Event) -> None:
         self._check_access()
-        # Em sessão própria, um Ctrl+C no terminal não encerra a leitura antes do agente
-        process = subprocess.Popen(
-            self.COMMAND, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, start_new_session=True
-        )
-        assert process.stdout  # com stdout=PIPE, sempre existe
-        try:
-            self.status = "ativo" if self._ssh_is_running() else "SSH desligado nesta máquina, aguardando"
-            pending = b""
-            while not stop.is_set():
-                if not select.select([process.stdout], [], [], 1)[0]:
-                    continue
-                data = os.read(process.stdout.fileno(), 65536)
-                if not data:
-                    raise RuntimeError("a leitura do log do sistema terminou")
-                *lines, pending = (pending + data).split(b"\n")
-                for line in lines:
-                    self._read_line(line)
-        finally:
-            process.kill()
-            process.wait()
-            process.stdout.close()
+        self.status = "ativo" if self._ssh_is_running() else "SSH desligado nesta máquina, aguardando"
+        _follow(self.COMMAND, stop, self._read)
 
     @staticmethod
     def _check_access() -> None:
@@ -155,19 +161,96 @@ class SSHLogSensor:
         result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
         return "active" in result.stdout.split()
 
-    def _read_line(self, line: bytes) -> None:
-        try:
-            entry = json.loads(line)
-            message = entry["MESSAGE"] or ""
-            if isinstance(message, list):  # o journal entrega como bytes o texto que não é UTF-8
-                message = bytes(message).decode("utf-8", errors="replace")
-            event = parse_sshd_message(message)
-            moment = int(entry["__REALTIME_TIMESTAMP"]) / 1e6
-        except (ValueError, KeyError, TypeError):
-            return  # uma linha estranha não pode interromper a vigilância
-        if event:
-            self.status = "ativo"
-            self._emit({**event, "time": moment})
+    def _read(self, lines: list[bytes]) -> None:
+        for line in lines:
+            try:
+                entry = json.loads(line)
+                message = entry["MESSAGE"] or ""
+                if isinstance(message, list):  # o journal entrega como bytes o texto que não é UTF-8
+                    message = bytes(message).decode("utf-8", errors="replace")
+                event = parse_sshd_message(message)
+                moment = int(entry["__REALTIME_TIMESTAMP"]) / 1e6
+            except (ValueError, KeyError, TypeError):
+                continue  # uma linha estranha não pode interromper a vigilância
+            if event:
+                self.status = "ativo"
+                self._emit({**event, "time": moment})
+
+
+class ConnectionSensor:
+    """Percebe quem esgota um serviço, que é como um TCP flood o tira do ar.
+
+    Um IP com conexões demais chama a atenção sozinho. Muitos com poucas só aparecem quando a fila de espera
+    enche: aí contam os que ocupam lugar sem completar um pedido.
+    """
+
+    name = "conexões abertas"
+    INTERVAL = 0.5
+
+    def __init__(self, emit: Emit, expected: IPFilter) -> None:
+        self.status = "iniciando"
+        self._emit = emit
+        self._open = FloodMeter("conexoes", expected=expected)
+        self._useless = FloodMeter("sem_pedido", expected=expected)
+        self._idle = IdleMeter()
+
+    def run(self, stop: threading.Event) -> None:
+        # Sem o ss, a contagem por IP continua, mas um ataque de muitos IPs passaria despercebido
+        calm = "ativo" if system_program("ss") else "parcial: sem o programa ss, não percebe um DDoS"
+        while not stop.is_set():
+            services = read_services()
+            crowded = [str(port) for port, service in services.items() if service.crowded]
+            self.status = f"serviço lotado na porta {' e na '.join(crowded)}" if crowded else calm
+            visitors: Counter[str] = sum((service.visitors for service in services.values()), Counter())
+            for event in self._open.update(visitors) + self._useless.update(self._idle.update(services)):
+                self._emit({**event, "time": time.time()})
+            stop.wait(self.INTERVAL)
+
+
+class SiteLogSensor:
+    """Acompanha os pedidos feitos a um site pelo log de acesso do servidor web"""
+
+    name = "log do site"
+    USUAL_PATHS = (
+        "/var/log/nginx/access.log",
+        "/var/log/apache2/access.log",
+        "/var/log/httpd/access_log",
+        "/var/log/httpd/ssl_access_log",
+    )
+    RECHECK_SECONDS = 10
+
+    def __init__(self, emit: Emit, expected: IPFilter, paths: Sequence[str] = ()) -> None:
+        self.status = "iniciando"
+        self._emit = emit
+        self._paths = paths or self.USUAL_PATHS
+        self._log = SiteLog(expected=expected)
+
+    def run(self, stop: threading.Event) -> None:
+        readable, denied = self._check_access()
+        if not readable:
+            self.status = f"sem acesso a {denied[0]}" if denied else "nenhum encontrado, aguardando"
+            stop.wait(self.RECHECK_SECONDS)
+            return  # o monitor chama de novo, e um servidor web instalado depois passa a ser visto
+        self.status = "ativo"
+        # Seguir pelo nome mantém a leitura quando o sistema troca o arquivo cheio por um novo
+        _follow(["tail", "--quiet", "--lines=0", "--follow=name", "--retry", "--", *readable], stop, self._read)
+
+    def _check_access(self) -> tuple[list[str], list[str]]:
+        readable: list[str] = []
+        denied: list[str] = []
+        for path in self._paths:
+            try:
+                with open(path, "rb"):
+                    readable.append(path)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                denied.append(path)
+        return readable, denied
+
+    def _read(self, lines: list[bytes]) -> None:
+        for event in self._log.read(line.decode("utf-8", errors="replace") for line in lines):
+            self._emit({**event, "time": time.time()})
 
 
 class DecoySensor:
@@ -240,6 +323,9 @@ class DemoSensor:
     def run(self, stop: threading.Event) -> None:
         self.status = "ativo"
         scenes = [
+            self._distributed_flood,
+            self._sql_injection,
+            self._request_flood,
             self._typing_mistake,
             self._scan,
             self._brute_force,
@@ -255,56 +341,101 @@ class DemoSensor:
             random.shuffle(scenes)
 
     def _play(self, scene: Callable[[str], Scene], stop: threading.Event) -> None:
-        ip = str(random.choice(DEMO_NETWORKS)[random.randint(1, 254)])
+        ip = self._strangers(1)[0]
         self._logger.log_activity(f"🎬 Encenação: {scene.__doc__} ({ip})")
-        for delay, content in scene(ip):
+        attackers = {ip}
+        for delay, events in scene(ip):
             if stop.wait(delay):
                 return
-            if self._is_blocked(ip):
+            attackers |= {event["ip"] for event in events}
+            blocked = {attacker for attacker in attackers if self._is_blocked(attacker)}
+            if blocked == attackers:
                 self._logger.log_activity(f"🎬 {ip} foi barrado no meio da encenação", "success")
                 return
-            event = parse_sshd_message(content) if isinstance(content, str) else content
-            assert event, f"o sensor de SSH não reconheceria esta linha: {content}"
-            self._emit({**event, "time": time.time()})
+            for event in events:
+                if event["ip"] not in blocked:
+                    self._emit({**event, "time": time.time()})
+
+    @staticmethod
+    def _strangers(count: int) -> list[str]:
+        return [str(ip) for ip in random.sample([net[n] for net in DEMO_NETWORKS for n in range(1, 255)], count)]
 
     @staticmethod
     def _port() -> int:
         return random.randint(32768, 60999)
 
+    @staticmethod
+    def _ssh(line: str) -> list[dict[str, Any]]:
+        event = parse_sshd_message(line)
+        assert event, f"o sensor de SSH não reconheceria esta linha: {line}"
+        return [event]
+
+    @staticmethod
+    def _visit(ip: str, address: str) -> str:
+        moment = time.strftime("%d/%b/%Y:%H:%M:%S %z")
+        return f'{ip} - - [{moment}] "GET {address} HTTP/1.1" 200 512 "-" "Mozilla/5.0"'
+
+    def _distributed_flood(self, ip: str) -> Scene:
+        """ataque distribuído (DDoS) tenta esconder uma força bruta no SSH"""
+        meter = FloodMeter("sem_pedido")
+        bots = [bot for bot in self._strangers(16) if bot != ip][:15]
+        for second in range(1, 13):
+            # Cada um ocupa poucas vagas, sem pedir nada. Quem já foi bloqueado não tem mais conexões abertas
+            flood = {bot: random.randint(2, 4) * second for bot in bots if not self._is_blocked(bot)}
+            yield 1, meter.update(flood) + self._ssh(f"Failed password for root from {ip} port {self._port()} ssh2")
+
+    def _request_flood(self, ip: str) -> Scene:
+        """um único IP sobrecarrega o site com requisições"""
+        log = SiteLog()
+        for _ in range(8):
+            yield 1, log.read([self._visit(ip, "/")] * 400)
+
+    def _sql_injection(self, ip: str) -> Scene:
+        """injeção de SQL no site"""
+        log = SiteLog()
+        for value in (
+            "7'+OR+'1'='1",
+            "7+UNION+SELECT+usuario,senha+FROM+clientes",
+            "7+AND+SLEEP(5)",
+            "7;DROP+TABLE+pedidos",
+            "7+UNION+SELECT+table_name+FROM+information_schema.tables",
+        ):
+            yield 1.5, log.read([self._visit(ip, f"/produto?id={value}")])
+
     def _typing_mistake(self, ip: str) -> Scene:
         """alguém erra a própria senha e depois acerta"""
         port = self._port()
         for _ in range(3):
-            yield random.uniform(4, 7), f"Failed password for maria from {ip} port {port} ssh2"
-        yield 6, f"Accepted password for maria from {ip} port {port} ssh2"
+            yield random.uniform(4, 7), self._ssh(f"Failed password for maria from {ip} port {port} ssh2")
+        yield 6, self._ssh(f"Accepted password for maria from {ip} port {port} ssh2")
 
     def _normal_login(self, ip: str) -> Scene:
         """login normal com chave"""
-        yield 1, f"Accepted publickey for joao from {ip} port {self._port()} ssh2: ED25519 SHA256:exemplo"
+        yield 1, self._ssh(f"Accepted publickey for joao from {ip} port {self._port()} ssh2: ED25519 SHA256:exemplo")
 
     def _scan(self, ip: str) -> Scene:
         """varredura encontra a porta-isca"""
         for protocol in random.choice((["nenhum"], ["nenhum", "http", "ssh", "tls"])):
-            yield 1.5, decoy_event(ip, protocol)
+            yield 1.5, [decoy_event(ip, protocol)]
 
     def _brute_force(self, ip: str) -> Scene:
         """força bruta contra o root"""
         for _ in range(16):
-            yield 0.7, f"Failed password for root from {ip} port {self._port()} ssh2"
+            yield 0.7, self._ssh(f"Failed password for root from {ip} port {self._port()} ssh2")
 
     def _user_enumeration(self, ip: str) -> Scene:
         """tentativa de adivinhar usuários"""
         for user in ("admin", "test", "oracle", "ubuntu", "ftp", "postgres", "guest", "empresa", "backup2"):
-            yield 1, f"Failed password for invalid user {user} from {ip} port {self._port()} ssh2"
+            yield 1, self._ssh(f"Failed password for invalid user {user} from {ip} port {self._port()} ssh2")
 
     def _breached_account(self, ip: str) -> Scene:
         """senha descoberta depois de muitas tentativas"""
         for _ in range(9):
-            yield 0.8, f"Failed password for suporte from {ip} port {self._port()} ssh2"
-        yield 0.8, f"Accepted password for suporte from {ip} port {self._port()} ssh2"
+            yield 0.8, self._ssh(f"Failed password for suporte from {ip} port {self._port()} ssh2")
+        yield 0.8, self._ssh(f"Accepted password for suporte from {ip} port {self._port()} ssh2")
 
 
-Sensor = SSHLogSensor | DecoySensor | DemoSensor
+Sensor = ConnectionSensor | SiteLogSensor | SSHLogSensor | DecoySensor | DemoSensor
 
 
 class NetworkMonitor:
