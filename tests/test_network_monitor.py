@@ -214,6 +214,25 @@ def test_leitura_interrompida_vira_erro_para_ser_reiniciada(ssh_sensor):
         sensor.run(threading.Event())
 
 
+def test_falha_ao_iniciar_nao_deixa_o_leitor_do_log_aberto(ssh_sensor, monkeypatch):
+    """O sensor tenta de novo a cada dez segundos: um leitor esquecido por vez se acumularia sem fim"""
+    sensor, write, *_ = ssh_sensor
+    write()
+    readers = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: readers.append(REAL_POPEN(*a, **k)) or readers[-1])
+
+    def fail():
+        raise subprocess.TimeoutExpired("systemctl", 30)
+
+    monkeypatch.setattr(sensor, "_ssh_is_running", fail)
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            sensor.run(threading.Event())
+        assert readers[0].poll() is not None, "o leitor continuou rodando"
+    finally:
+        readers[0].kill()
+
+
 @pytest.fixture
 def decoy():
     with socket.create_server(("127.0.0.1", 0)) as free:

@@ -123,9 +123,9 @@ class SSHLogSensor:
         process = subprocess.Popen(
             self.COMMAND, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, start_new_session=True
         )
-        self.status = "ativo" if self._ssh_is_running() else "SSH desligado nesta máquina, aguardando"
         assert process.stdout  # com stdout=PIPE, sempre existe
         try:
+            self.status = "ativo" if self._ssh_is_running() else "SSH desligado nesta máquina, aguardando"
             pending = b""
             while not stop.is_set():
                 if not select.select([process.stdout], [], [], 1)[0]:
