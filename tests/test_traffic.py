@@ -19,8 +19,10 @@ from traffic import (
     Service,
     SiteLog,
     SynFloodMeter,
+    UdpFloodMeter,
     read_services,
     read_syn_overflow,
+    read_udp_datagrams,
     sql_injection_techniques,
 )
 
@@ -256,6 +258,39 @@ def test_syn_flood_que_deixa_de_ser_contido_e_relatado_na_hora(clock):
 
 def test_fila_que_enche_por_acaso_nao_e_um_syn_flood(clock):
     assert measure_syn(clock, *[(99, 0)] * 25) == {}
+
+
+def test_le_os_datagramas_udp_do_kernel(monkeypatch):
+    monkeypatch.setattr(
+        traffic,
+        "read_lines",
+        {
+            "/proc/net/snmp": ["Udp: InDatagrams NoPorts", "Udp: 1200 3"],
+            "/proc/net/snmp6": ["Udp6InDatagrams 40"],
+        }.__getitem__,
+    )
+    assert read_udp_datagrams() == 1240
+
+
+def test_udp_flood_e_relatado_sem_apontar_ip(clock):
+    meter, seen, total = UdpFloodMeter(clock), {}, 10_000
+    for second in range(25):
+        for event in meter.update(total):
+            seen[second] = event
+        total += 800
+        clock.advance(1)
+    assert set(seen) == {1, 11, 21}
+    assert seen[1]["ip"] == "" and seen[1]["kind"] == "udp_flood" and seen[1]["details"]["rate"] == 800
+
+
+def test_pouco_udp_nao_e_flood(clock):
+    meter, total = UdpFloodMeter(clock), 0
+    events = []
+    for _ in range(10):
+        events += meter.update(total)
+        total += 20
+        clock.advance(1)
+    assert events == []
 
 
 def reported(events):

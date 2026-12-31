@@ -18,7 +18,17 @@ from typing import Any
 from firewall import DEMO_NETWORKS, normalize_ip, system_program
 from logger import SecurityLogger
 from risk import COMMON_TARGETS
-from traffic import FloodMeter, IdleMeter, IPFilter, SiteLog, SynFloodMeter, read_services, read_syn_overflow
+from traffic import (
+    FloodMeter,
+    IdleMeter,
+    IPFilter,
+    SiteLog,
+    SynFloodMeter,
+    UdpFloodMeter,
+    read_services,
+    read_syn_overflow,
+    read_udp_datagrams,
+)
 
 Emit = Callable[[dict[str, Any]], None]  # como o sensor entrega cada evento ao agente
 Scene = Iterator[tuple[float, list[dict[str, Any]]]]  # segundos de espera e os eventos que vêm depois
@@ -194,6 +204,7 @@ class ConnectionSensor:
         self._useless = FloodMeter("sem_pedido", expected=expected)
         self._idle = IdleMeter()
         self._incomplete = SynFloodMeter()
+        self._udp = UdpFloodMeter()
 
     def run(self, stop: threading.Event) -> None:
         # Sem o ss, a contagem por IP continua, mas um ataque de muitos IPs passaria despercebido
@@ -205,8 +216,9 @@ class ConnectionSensor:
             visitors: Counter[str] = sum((service.visitors for service in services.values()), Counter())
             events = self._open.update(visitors) + self._useless.update(self._idle.update(services))
             syn_flood = self._incomplete.update(*read_syn_overflow())
+            udp_flood = self._udp.update(read_udp_datagrams())
             # Com o serviço lotado, a fila dos incompletos também pode encher. A causa é o ataque já percebido acima
-            for event in events if crowded else events + syn_flood:
+            for event in (events if crowded else events + syn_flood) + udp_flood:
                 self._emit({**event, "time": time.time()})
             stop.wait(self.INTERVAL)
 

@@ -26,6 +26,8 @@ MEMORY = 3  # minutos durante os quais se lembra de quem pediu algo
 CALM_LIMIT = 2000  # conexões. Examinar mais do que isto custa caro, e só vale a pena com o serviço lotado
 SYN_FLOOD = 100  # por segundo. Os pedidos de conexão que chegam com a fila dos incompletos já cheia
 SYN_REPORT_INTERVAL = 10  # segundos entre um relato e outro, enquanto um SYN flood continua
+UDP_FLOOD = 500  # datagramas por segundo. Abaixo disso o movimento normal da máquina não dispara o aviso
+UDP_REPORT_INTERVAL = 10
 # Nestes serviços é o servidor que fala primeiro (FTP, SSH, e-mail e MySQL): esperar calado é o normal
 GREETING_PORTS = {21, 22, 25, 110, 143, 587, 3306}
 
@@ -267,6 +269,49 @@ class SynFloodMeter:
         self._reported = now, holding
         details = {"rate": round(rate), "contained": holding}
         return [{"source": "trafego", "ip": "", "kind": "syn_flood", "details": details}]
+
+
+def read_udp_datagrams() -> int:
+    """Datagramas UDP recebidos desde que a máquina ligou, IPv4 e IPv6"""
+    total = 0
+    rows = [line.split() for line in read_lines("/proc/net/snmp") if line.startswith("Udp:")]
+    if len(rows) == 2:
+        counters = dict(zip(*rows, strict=False))
+        total += int(counters.get("InDatagrams", 0))
+    for line in read_lines("/proc/net/snmp6"):
+        fields = line.split()
+        if len(fields) == 2 and fields[0] == "Udp6InDatagrams":
+            total += int(fields[1])
+    return total
+
+
+class UdpFloodMeter:
+    """Percebe uma enxurrada UDP. A origem pode ser falsa, então só avisa, sem bloquear ninguém"""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._measured: tuple[float, int] | None = None
+        self._reported = float("-inf")
+
+    def update(self, datagrams: int) -> list[dict[str, Any]]:
+        now = self._clock()
+        if self._measured and now - self._measured[0] < 1:
+            return []
+        when, last = self._measured or (now - 1, datagrams)
+        self._measured = now, datagrams
+        rate = (datagrams - last) / (now - when)
+        if rate < UDP_FLOOD or now - self._reported < UDP_REPORT_INTERVAL:
+            return []
+        self._reported = now
+        return [{"source": "trafego", "ip": "", "kind": "udp_flood", "details": {"rate": round(rate)}}]
+
+
+def describe_udp_flood(rate: int) -> str:
+    amount = f"{rate:,} datagramas UDP por segundo.".replace(",", ".")
+    return (
+        f"{amount} A origem pode ser falsa, então ninguém é bloqueado. "
+        "Um ataque desses se contém antes do servidor, no provedor ou em uma CDN."
+    )
 
 
 def describe_syn_flood(rate: int, contained: bool) -> str:

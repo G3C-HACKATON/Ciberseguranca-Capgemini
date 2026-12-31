@@ -142,6 +142,13 @@ def test_syn_flood_gera_um_aviso_por_ataque_e_nenhum_bloqueio(agent, storage, cl
     assert not storage.recent_decisions() and not storage.active_blocks() and not agent.logger.errors()
 
 
+def test_udp_flood_gera_aviso_e_nenhum_bloqueio(agent, storage, clock):
+    event = {"source": "trafego", "ip": "", "kind": "udp_flood", "details": {"rate": 2400}, "time": clock()}
+    agent.handle_event(event)
+    assert len(storage.recent_alerts()) == 1 and "2.400 datagramas" in storage.recent_alerts()[0]["message"]
+    assert not storage.recent_decisions() and not storage.active_blocks()
+
+
 def test_quem_faz_barulho_nao_esconde_o_ataque_de_outro(agent, storage, clock):
     """Um ataque pode ser só a distração para outro"""
     noise = {"source": "site", "ip": ATTACKER, "kind": "injecao_sql", "details": {"techniques": ["x"]}}
@@ -152,7 +159,8 @@ def test_quem_faz_barulho_nao_esconde_o_ataque_de_outro(agent, storage, clock):
         agent.submit({**event, "time": clock()})
     for _ in range(security_agent.WAITING_PER_IP + 10):
         agent.step()
-    assert agent.firewall.is_blocked("45.33.32.200") and agent.firewall.is_blocked(ATTACKER)
+    assert agent.firewall.is_blocked("45.33.32.200")
+    assert storage.recent_decisions(1, ATTACKER)[0]["action"] == "monitorar"
     assert not agent._waiting, "a contagem da fila deveria ter voltado a zero"
 
 
@@ -335,11 +343,11 @@ def test_bloqueios_vencidos_saem_do_firewall_de_uma_vez(agent, storage, clock, d
     Os de um ataque grande vencem juntos, e soltar um por vez deixaria a defesa parada por segundos.
     """
     ddos(BOTS)
-    released = []
-    monkeypatch.setattr(agent.firewall, "unblock", lambda *ips: released.append(sorted(ips)))
+    restored = []
+    monkeypatch.setattr(agent.firewall, "restore", lambda blocks: restored.append(sorted(blocks)))
     clock.advance(61 * 60)
     agent.step()
-    assert released == [sorted(BOTS)] and not storage.active_blocks()
+    assert restored == [[]] and not storage.active_blocks()
 
 
 def test_erro_inesperado_na_decisao_e_registrado_e_nao_trava_o_ip(agent, storage, attack, monkeypatch):

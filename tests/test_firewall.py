@@ -91,6 +91,14 @@ def test_so_a_demo_pode_bloquear_ips_de_documentacao(infrastructure):
     assert ProtectedIPs(demo=True).reason("192.168.0.77")
 
 
+def test_firewall_simulado_ipv6_vale_para_o_prefixo(clock):
+    simulated = SimulatedFirewall(clock)
+    simulated.block("2600:3c01::156", 60)
+    assert simulated.is_blocked("2600:3c01::999")
+    simulated.unblock("2600:3c01::1")
+    assert not simulated.is_blocked("2600:3c01::156")
+
+
 def test_firewall_simulado_expira(clock):
     simulated = SimulatedFirewall(clock)
     simulated.block("203.0.113.7", 60)

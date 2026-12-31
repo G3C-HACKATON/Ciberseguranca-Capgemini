@@ -23,7 +23,7 @@ from network_monitor import (
     parse_sshd_message,
 )
 from risk import assess, collect_facts
-from traffic import Service, SiteLog, SynFloodMeter
+from traffic import Service, SiteLog, SynFloodMeter, UdpFloodMeter
 
 reads_other_programs = pytest.mark.skipif(sys.platform == "win32", reason="só os modos reais, do Linux, leem logs")
 
@@ -345,6 +345,7 @@ def test_percebe_uma_enxurrada_de_conexoes_de_verdade(monkeypatch):
         return Counter({"127.0.0.9": 3})
 
     monkeypatch.setattr(network_monitor.IdleMeter, "update", update)
+    monkeypatch.setattr(network_monitor, "read_udp_datagrams", lambda: 0)
     sensor = ConnectionSensor(received.append, nobody)
     with socket.create_server(("127.0.0.1", 0), backlog=200) as server:
         address = server.getsockname()
@@ -369,6 +370,7 @@ def test_avisa_se_nao_consegue_perceber_um_ddos(monkeypatch, program, status):
     monkeypatch.setattr(stop, "wait", lambda timeout: stop.set())
     monkeypatch.setattr("shutil.which", lambda name, path: program)
     monkeypatch.setattr(network_monitor, "read_services", dict)
+    monkeypatch.setattr(network_monitor, "read_udp_datagrams", lambda: 0)
     sensor = ConnectionSensor(print, nobody)
     sensor.run(stop)
     assert sensor.status == status
@@ -381,7 +383,9 @@ def test_syn_flood_nao_se_confunde_com_um_servico_lotado(monkeypatch, clock, wai
     monkeypatch.setattr(stop, "wait", lambda seconds: clock.advance(1) or counters or stop.set())
     monkeypatch.setattr(network_monitor, "read_services", lambda: {80: Service(waiting=waiting)})
     monkeypatch.setattr(network_monitor, "read_syn_overflow", lambda: counters.pop())
+    monkeypatch.setattr(network_monitor, "read_udp_datagrams", lambda: 0)
     monkeypatch.setattr(network_monitor, "SynFloodMeter", lambda: SynFloodMeter(clock))
+    monkeypatch.setattr(network_monitor, "UdpFloodMeter", lambda: UdpFloodMeter(clock))
     monkeypatch.setattr(network_monitor.IdleMeter, "update", lambda self, services: Counter())
     ConnectionSensor(received.append, nobody).run(stop)
     assert [event["kind"] for event in received] == kinds and not counters

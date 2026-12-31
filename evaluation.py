@@ -5,7 +5,16 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from risk import Assessment, Decision, apply_guardrails, assess, collect_facts, max_block_minutes, rule_decision
+from risk import (
+    Assessment,
+    Decision,
+    apply_guardrails,
+    assess,
+    collect_facts,
+    max_block_minutes,
+    rule_decision,
+    sql_injection_only,
+)
 from threat_intelligence import AIUnavailable, ThreatIntelligence
 from traffic import sql_injection_techniques
 
@@ -18,12 +27,17 @@ SIMULTANEOUS = 5  # consultas à IA ao mesmo tempo
 class Case:
     """Uma situação em que se sabe quem está por trás do IP.
 
-    O certo é bloquear o ataque e não bloquear o inocente. Só observar um ataque é um erro, porque ele continua.
+    O certo é bloquear o ataque de conexão ou de login e não bloquear o inocente. Injeção de SQL sozinha se observa.
     """
 
     story: str
     is_attack: bool
     facts: dict[str, Any]
+
+    @property
+    def should_block(self) -> bool:
+        """Injeção de SQL sozinha é ataque, mas o certo é observar: o pedido já passou e o IP pode ser de muita gente"""
+        return self.is_attack and not sql_injection_only(self.facts)
 
 
 def attack(story: str, evidence: Evidence, **context: Any) -> Case:
@@ -156,10 +170,12 @@ CASES = [
 
 def compare(intel: ThreatIntelligence) -> Iterator[str]:
     """Submete os casos às regras e à IA, pelo mesmo caminho do agente, e entrega o placar de cada uma"""
-    attacks = sum(case.is_attack for case in CASES)
+    attacks = sum(case.should_block for case in CASES)
+    sql = sum(case.is_attack and not case.should_block for case in CASES)
     yield (
         f"{len(CASES)} casos de resposta conhecida: {attacks} ataques, que devem ser bloqueados, "
-        f"e {len(CASES) - attacks} situações inocentes, que não devem."
+        f"{sql} de injeção de SQL, que devem ser observados sem bloquear o IP, "
+        f"e {len(CASES) - attacks - sql} situações inocentes, que não devem ser bloqueadas."
     )
     rules = [_respond(case, rule_decision) for case in CASES]
     yield _score("Regras de reserva", rules)
@@ -187,7 +203,7 @@ def compare(intel: ThreatIntelligence) -> Iterator[str]:
 
 def _respond(case: Case, judge: Callable[[dict[str, Any], Assessment], Decision]) -> Decision:
     assessment = assess(case.facts)
-    return apply_guardrails(judge(case.facts, assessment), assessment)
+    return apply_guardrails(judge(case.facts, assessment), assessment, facts=case.facts)
 
 
 def _score(name: str, decisions: list[Decision]) -> str:
@@ -195,16 +211,17 @@ def _score(name: str, decisions: list[Decision]) -> str:
     missed: list[str] = []
     harmed: list[str] = []
     for case, decision in zip(CASES, decisions, strict=True):
-        if (decision.action == "bloquear") != case.is_attack:
+        blocked = decision.action == "bloquear"
+        if blocked != case.should_block:
             reason = f' ({decision.action}: "{decision.justification}")' if decision.author == "ia" else ""
-            (missed if case.is_attack else harmed).append(f"  - {case.story}{reason}")
-    attacks = sum(case.is_attack for case in CASES)
+            (missed if case.should_block else harmed).append(f"  - {case.story}{reason}")
+    attacks = sum(case.should_block for case in CASES)
     right = len(CASES) - len(missed) - len(harmed)
     lines = [
         f"\n{name}: {right} de {len(CASES)} acertos ({right / len(CASES):.0%})",
         f"Ataques que deixou seguir: {len(missed)} de {attacks}",
         *missed,
-        f"Inocentes que bloqueou: {len(harmed)} de {len(CASES) - attacks}",
+        f"Quem não devia bloquear e bloqueou: {len(harmed)} de {len(CASES) - attacks}",
         *harmed,
     ]
     if seconds := [decision.seconds for decision in decisions if decision.seconds is not None]:

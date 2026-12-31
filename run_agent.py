@@ -58,6 +58,12 @@ def clear_firewall() -> None:
     """Botão de emergência: solta todos os IPs e registra a liberação, para que não sejam bloqueados de novo"""
     firewall = NftFirewall()
     firewall.clear()  # vem antes do banco para parar aqui se faltar permissão
+    if os.geteuid() == 0:
+        # Root criaria arquivos WAL do SQLite que o usuário do serviço depois não consegue escrever
+        firewall.clear()
+        print("Todos os bloqueios do agente foram removidos do firewall.")
+        print("Rode de novo sem root para atualizar o banco; senão o agente pode reaplicar os bloqueios.")
+        return
     config = Config("proteger")
     if config.database.exists():
         storage = Storage(config.database)

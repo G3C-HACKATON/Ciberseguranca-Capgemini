@@ -17,7 +17,8 @@ OPEN_CONNECTION_POINTS = ((150, 70), (50, 40))  # abertas ao mesmo tempo
 IDLE_CONNECTION_POINTS = ((10, 70), (1, 40))  # as que lotam um serviço sem completar um pedido
 REQUEST_POINTS = ((100, 70), (30, 40))  # por segundo
 DISTRIBUTED_POINTS = ((10, 30),)  # IPs na mesma enxurrada
-SQL_INJECTION_POINTS = ((3, 70), (1, 40))
+# Injeção de SQL sozinha não chega a 70: bloquear o IP inteiro por um GET puniria CGNAT e vítimas induzidas
+SQL_INJECTION_POINTS = ((1, 40),)
 UNKNOWN_USER_POINTS = ((3, 20),)
 WATCHED_BEFORE_POINTS = 20
 DURING_DDOS_POINTS = 20  # só para quem tenta invadir: quem visita o site não tem culpa do ataque dos outros

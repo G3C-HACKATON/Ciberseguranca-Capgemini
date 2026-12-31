@@ -22,6 +22,7 @@ Um agente que defende um servidor Linux sozinho. Ele percebe ataques de negaçã
 | Slowloris | acha quem manda o pedido em conta-gotas, para prender o serviço sem nunca terminar |
 | HTTP flood | conta as requisições de cada IP no log do site |
 | SYN flood | vê transbordar a fila de pedidos de conexão do Linux, que é quem o contém, e avisa |
+| UDP flood | vê o volume de datagramas UDP e avisa, sem bloquear, porque a origem pode ser falsa |
 | DDoS | nota que vários IPs fazem isso ao mesmo tempo |
 | Injeção de SQL | procura comandos de SQL nos endereços pedidos ao site |
 | Força bruta e senha descoberta | acompanha as tentativas de login no log do SSH |
@@ -55,7 +56,7 @@ sensores → fatos → IA decide → travas → ação → painel e alertas
 
 1. **Sensores.** O agente mede as conexões abertas, lê os logs do site e do SSH e mantém a porta-isca, na 2222, que ninguém legítimo tem motivo para procurar.
 2. **Fatos.** O que cada IP fez nos últimos 10 minutos vira números: quantas conexões, requisições e falhas de login, em que ritmo, com quantos outros IPs, com que reputação.
-3. **Decisão.** A IA recebe os números e escolhe: **registrar** o que parece inofensivo, **observar** o que é suspeito ou **bloquear** o que é claramente um ataque. Se a situação do IP piora, ela decide de novo. Num ataque de muitos IPs, ela julga um deles, e a decisão vale para todos os que têm a mesma evidência. Como um DDoS pode ser só a distração, quem tenta invadir enquanto ele acontece é tratado com mais rigor.
+3. **Decisão.** A IA recebe os números e escolhe: **registrar** o que parece inofensivo, **observar** o que é suspeito ou **bloquear** o que é claramente um ataque. Se a situação do IP piora, ela decide de novo. Num ataque de muitos IPs, as regras cortam na hora: esperar a API deixaria o serviço fora do ar. Como um DDoS pode ser só a distração, quem tenta invadir enquanto ele acontece é tratado com mais rigor.
 4. **Travas.** Limites fixos valem para qualquer decisão, venha da IA ou das regras.
 
 O `MODO`, no `.env`, define o que é real:
@@ -74,6 +75,7 @@ A demonstração encena só a entrada. As linhas de log falsas passam pela mesma
 - Nunca são bloqueados: a própria máquina, o roteador, o DNS, os `IPS_PROTEGIDOS` e, por padrão, o resto da rede local.
 - Um bloqueio dura no máximo 1 hora com evidência fraca, 24 horas com média e 7 dias com forte.
 - Evidência forte não pode ser ignorada: no mínimo, o IP fica em observação e um alerta é emitido.
+- Injeção de SQL sozinha não bloqueia o IP: o pedido já chegou ao site, e o endereço pode ser de muita gente atrás do mesmo NAT.
 
 ### Regras de reserva
 
@@ -85,7 +87,7 @@ Assumem quando a IA está sem chave, falha, demora mais de 10 segundos ou atinge
 | 1 ou 10 conexões sem um pedido completo, em um serviço lotado | 40 ou 70 |
 | 30 ou 100 requisições por segundo ao site, em média de 10 segundos | 40 ou 70 |
 | 10 IPs em um minuto sem completar pedidos ou pedindo demais | +30 |
-| 1 ou 3 tentativas de injeção de SQL | 40 ou 70 |
+| 1 ou mais tentativas de injeção de SQL | 40 (observa; não bloqueia o IP só por isso) |
 | 3, 5 ou 10 falhas de login | 15, 40 ou 70 |
 | 1 ou 3 contatos com a porta-isca | 40 ou 70 |
 | 3 usuários inexistentes tentados | +20 |
@@ -195,7 +197,7 @@ ssh -L 8501:localhost:8501 usuario@servidor
 | Para | Faça |
 |---|---|
 | Soltar um IP | no painel, em "Intervenção manual" |
-| Soltar todos | `sudo venv/bin/python run_agent.py --limpar-firewall`, na pasta do agente |
+| Soltar todos | o mesmo `setpriv` da proteção real, com `run_agent.py --limpar-firewall`. Sem root: o banco não pode mudar de dono |
 | Desligar o serviço | `sudo systemctl disable --now "agente-seguranca@$USER"` |
 | Remover tudo | solte todos, desligue o serviço e rode os comandos abaixo |
 
@@ -212,12 +214,12 @@ Parar o agente não solta os IPs já bloqueados: eles saem no fim do prazo ou co
 - Só pune quem completa a conexão. Antes disso, o endereço de origem pode ser falsificado, e o agente acabaria bloqueando inocentes. Por isso, num SYN flood, feito de pedidos que nunca se completam, ele avisa e não bloqueia: quem mantém o serviço no ar é o próprio Linux, com SYN cookies, ligados por padrão. Se estiverem desligados, o aviso diz como ligá-los.
 - O Slowloris demora mais para ser percebido: de 10 a 20 segundos no Apache e cerca de um minuto no nginx, que cai para 20 segundos com `client_header_timeout 20s;` na configuração dele.
 - Muitos robôs que fazem poucos pedidos cada um, como um visitante comum, se parecem com um pico de visitas e podem passar. Também passa quem pede direito e recebe a resposta aos poucos.
-- A injeção de SQL é reconhecida pelo endereço da página. O que vai no corpo de um formulário não aparece no log. O agente não substitui um site bem programado.
+- A injeção de SQL é reconhecida pelo endereço da página. O que vai no corpo de um formulário não aparece no log. O agente observa e avisa, sem bloquear o IP só por isso, e não substitui um site bem programado.
 - Atrás de uma CDN ou de um proxy, quem chega ao firewall é ele, e não o visitante. O agente percebe e avisa, mas quem precisa barrar é a CDN.
 - Em um site dentro de contêiner, o agente só enxerga o log, e não as conexões.
 - Não substitui antivírus, atualizações nem um sistema completo de detecção de intrusão.
 - O bloqueio vale para o IP inteiro. Quem divide o endereço com o atacante, em uma empresa ou VPN, também fica de fora.
-- No IPv6, só o endereço exato é bloqueado, e um atacante pode ter muitos.
+- No IPv6, o bloqueio vale para o `/64` de origem, salvo quando esse prefixo inclui a própria máquina.
 - A IA pode errar e, no meio de um ataque, um visitante pode ser confundido com um robô, sobretudo se o agente acabou de ser ligado. As travas limitam o estrago, e um bloqueio indevido se desfaz sozinho no fim do prazo.
 - O plano gratuito do VirusTotal não permite uso comercial.
 

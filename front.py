@@ -16,7 +16,7 @@ from risk import is_distributed
 from security_agent import describe_minutes
 from storage import Storage
 from threat_intelligence import ThreatIntelligence
-from traffic import SYN_REPORT_INTERVAL, describe_syn_flood
+from traffic import SYN_REPORT_INTERVAL, UDP_REPORT_INTERVAL, describe_syn_flood, describe_udp_flood
 
 HOUR = 60 * 60
 AGENT_TIMEOUT = 10
@@ -39,7 +39,7 @@ SERIES = [
     ("Falha de login", ("login_falhou", "conexao_recusada"), "#257de0", "#338ced"),
     ("Contato na porta-isca", ("porta_isca",), "#f47230", "#e76624"),
     ("Login aceito", ("login_aceito",), "#00b894", "#00a888"),
-    ("Enxurrada (DoS e DDoS)", ("enxurrada", "syn_flood"), "#f2a600", "#d28e05"),
+    ("Enxurrada (DoS e DDoS)", ("enxurrada", "syn_flood", "udp_flood"), "#f2a600", "#d28e05"),
     ("Injeção de SQL", ("injecao_sql",), "#ee7fac", "#e24d8b"),
 ]
 BUCKET = 2 * 60
@@ -111,6 +111,8 @@ class SecurityUI:
         if flood := self.storage.latest_event("syn_flood", time.time() - 1.5 * SYN_REPORT_INTERVAL):
             show = st.warning if flood["details"]["contained"] else st.error
             show(f"🌊 **SYN flood em andamento.** {plain(describe_syn_flood(**flood['details']))}")
+        if flood := self.storage.latest_event("udp_flood", time.time() - 1.5 * UDP_REPORT_INTERVAL):
+            st.error(f"🌊 **UDP flood em andamento.** {plain(describe_udp_flood(**flood['details']))}")
 
         decisions = self.storage.count_decisions(time.time() - 24 * HOUR)
         total = sum(row["total"] for row in decisions)

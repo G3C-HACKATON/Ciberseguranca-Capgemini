@@ -115,7 +115,7 @@ def collect_facts(
     }
     attempts = failed + list(refused.values())
     times = sorted(e["time"] for e in attempts)
-    accepted = [e["time"] for e in events if e["kind"] == "login_aceito"]
+    accepted = [(e["time"], e["details"].get("user")) for e in events if e["kind"] == "login_aceito"]
     decoy = [e for e in events if e["kind"] == "porta_isca"]
     floods = [e["details"] for e in events if e["kind"] == "enxurrada"]
     injections = [e for e in events if e["kind"] == "injecao_sql"]
@@ -133,7 +133,8 @@ def collect_facts(
         "mirou_contas_visadas": any(e["details"]["user"] in COMMON_TARGETS for e in attempts),
         "segundos_entre_tentativas": round((times[-1] - times[0]) / (len(times) - 1), 1) if len(times) > 1 else None,
         "login_aceito_apos_falhas": any(
-            sum(attempt <= login for attempt in times) >= FAILURES_BEFORE_LOGIN for login in accepted
+            sum(a["time"] <= login_time and a["details"]["user"] == user for a in attempts) >= FAILURES_BEFORE_LOGIN
+            for login_time, user in accepted
         ),
         "contatos_na_porta_isca": len(decoy),
         "protocolos_na_porta_isca": sorted({e["details"]["protocol"] for e in decoy}),
@@ -165,7 +166,7 @@ def is_distributed(facts: dict[str, Any]) -> bool:
 def reveals_ddos(event: dict[str, Any]) -> bool:
     """Diz se o evento faz parte de um ataque de muitos IPs, e não de um pico de visitas"""
     if event["kind"] != "enxurrada":
-        return event["kind"] == "syn_flood"
+        return event["kind"] in ("syn_flood", "udp_flood")
     # Dezenas de conexões vindas de vários IPs podem ser só muita gente, porque operadoras põem centenas de clientes
     # atrás de cada um. É um ataque conjunto quando não completam pedidos, ou quando pedem demais
     details = event["details"]
@@ -273,10 +274,33 @@ def max_block_minutes(score: int) -> int:
     return points_for(MAX_BLOCK_MINUTES, score)
 
 
-def apply_guardrails(decision: Decision, assessment: Assessment, protected_reason: str | None = None) -> Decision:
+def sql_injection_only(facts: dict[str, Any]) -> bool:
+    """Diz se a única evidência contra o IP é injeção de SQL, vista no log depois do pedido"""
+    flood = (
+        facts["pico_de_conexoes_abertas"]
+        or facts["conexoes_sem_pedido_completo"]
+        or facts["pico_de_requisicoes_por_segundo"]
+    )
+    intrusion = facts["falhas_de_login"] or facts["contatos_na_porta_isca"]
+    return bool(facts["tentativas_de_injecao_de_sql"] and not flood and not intrusion)
+
+
+def apply_guardrails(
+    decision: Decision,
+    assessment: Assessment,
+    protected_reason: str | None = None,
+    facts: dict[str, Any] | None = None,
+) -> Decision:
     """Limites que valem para qualquer decisão, venha da IA ou das regras"""
     if decision.action == "bloquear" and protected_reason:
         return replace(decision, action="monitorar", minutes=0, adjustment=f"não bloqueado: o IP {protected_reason}")
+    if decision.action == "bloquear" and facts and sql_injection_only(facts):
+        return replace(
+            decision,
+            action="monitorar",
+            minutes=0,
+            adjustment="injeção de SQL sozinha não bloqueia o IP: o pedido já chegou, e o endereço pode ser compartilhado",
+        )
     if decision.action == "bloquear":
         minutes = min(max(decision.minutes, MIN_BLOCK_MINUTES), max_block_minutes(assessment.score))
         if minutes != decision.minutes:

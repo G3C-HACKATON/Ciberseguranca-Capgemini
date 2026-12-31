@@ -97,3 +97,16 @@ def test_o_bloqueio_vale_mesmo_que_as_conexoes_abertas_nao_caiam(nft, monkeypatc
 def test_prazo_quebrado_nunca_vira_zero(nft):
     NftFirewall().block("45.33.32.156", 0.2)
     assert nft.scripts[0].endswith("{ 45.33.32.156 timeout 1s }")
+
+
+def test_ipv6_bloqueia_o_prefixo_quando_nao_e_o_da_maquina(nft, monkeypatch):
+    monkeypatch.setattr("firewall.local_addresses", lambda: {"45.33.32.1"})
+    NftFirewall().block("2600:3c01::156", 60)
+    assert "2600:3c01::/64 timeout 60s" in nft.scripts[0]
+
+
+def test_ipv6_nao_bloqueia_o_prefixo_da_propria_maquina(nft, monkeypatch):
+    monkeypatch.setattr("firewall.local_addresses", lambda: {"2600:3c01::1"})
+    NftFirewall().block("2600:3c01::156", 60)
+    assert "2600:3c01::156 timeout 60s" in nft.scripts[0]
+    assert "/64" not in nft.scripts[0]

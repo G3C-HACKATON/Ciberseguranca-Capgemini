@@ -114,11 +114,13 @@ def test_ataques_no_log_do_site_viram_decisoes_da_ia(openai, start, tmp_path):
         file.write(
             '45.33.32.156 - - [x] "GET /?id=1+UNION+SELECT+senha,1+FROM+tabela_secreta HTTP/1.1" 200 5 "-" "x"\n' * 3
         )
-    assert wait_for(lambda: storage.active_block("45.33.32.156"))
+    assert wait_for(storage.recent_decisions)
     decision = storage.recent_decisions()[0]
-    assert decision["author"] == "ia" and decision["outcome"].startswith("seria bloqueado")
+    assert decision["author"] == "ia" and decision["action"] == "monitorar"
+    assert "SQL" in decision["adjustment"]
     assert openai.question()["fatos"]["tecnicas_de_injecao_de_sql"] == ["união de consultas"]
     assert "secreta" not in str(openai.requests), "nada do que o atacante escreve vai para a IA"
+    assert not storage.active_block("45.33.32.156")
 
     with log.open("a") as file:
         file.write(f'{cdn} - - [x] "GET / HTTP/1.1" 200 5 "-" "x"\n' * 3000)

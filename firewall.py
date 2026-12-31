@@ -49,6 +49,21 @@ def is_local_network(ip: str) -> bool:
     return address.is_loopback or _in_any(address, LAN_NETWORKS)
 
 
+def ipv6_block_target(ip: str) -> str:
+    """No IPv6 o atacante troca o endereço final à vontade. Bloqueia o /64, salvo se ele inclui esta máquina"""
+    address = ipaddress.ip_address(normalize_ip(ip))
+    if address.version != 6:
+        return str(address)
+    prefix = ipaddress.ip_network(f"{address}/64", strict=False)
+    for local in local_addresses():
+        try:
+            if ipaddress.ip_address(local) in prefix:
+                return str(address)
+        except ValueError:
+            continue
+    return str(prefix)
+
+
 def read_lines(path: str) -> list[str]:
     """Linhas de um arquivo do sistema, ou nenhuma se ele não existir nesta máquina"""
     try:
@@ -152,14 +167,21 @@ class SimulatedFirewall:
             self.block(ip, seconds)
 
     def block(self, ip: str, seconds: float) -> None:
-        self._expires[normalize_ip(ip)] = self._clock() + seconds
+        self._expires[self._key(ip)] = self._clock() + seconds
 
     def unblock(self, *ips: str) -> None:
         for ip in ips:
-            self._expires.pop(normalize_ip(ip), None)
+            self._expires.pop(self._key(ip), None)
 
     def is_blocked(self, ip: str) -> bool:
-        return self._expires.get(normalize_ip(ip), 0) > self._clock()
+        return self._expires.get(self._key(ip), 0) > self._clock()
+
+    @staticmethod
+    def _key(ip: str) -> str:
+        address = ipaddress.ip_address(normalize_ip(ip))
+        if address.version == 6:
+            return str(ipaddress.ip_network(f"{address}/64", strict=False))
+        return str(address)
 
 
 class NftFirewall:
@@ -174,8 +196,8 @@ class NftFirewall:
     # Recria a tabela se outro programa a tiver apagado e não muda nada se ela existir
     STRUCTURE = f"""
 add table {TABLE}
-add set {TABLE} bloqueados4 {{ type ipv4_addr; flags timeout; size 10000; }}
-add set {TABLE} bloqueados6 {{ type ipv6_addr; flags timeout; size 10000; }}
+add set {TABLE} bloqueados4 {{ type ipv4_addr; flags timeout; size 65535; }}
+add set {TABLE} bloqueados6 {{ type ipv6_addr; flags timeout, interval; size 65535; }}
 add chain {TABLE} entrada {{ type filter hook prerouting priority raw; policy accept; }}
 flush chain {TABLE} entrada
 add rule {TABLE} entrada ip saddr @bloqueados4 drop
@@ -187,21 +209,26 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
 
     def restore(self, blocks: dict[str, float]) -> None:
         """Deixa exatamente estes bloqueios: IP → segundos que faltam"""
+        targets: dict[str, float] = {}
+        for ip, seconds in blocks.items():
+            target = self._target(ip)
+            targets[target] = max(targets.get(target, 0), seconds)
         self._run(
             self.STRUCTURE,
             f"flush set {self.TABLE} bloqueados4",
             f"flush set {self.TABLE} bloqueados6",
-            *(self._element("add", ip, seconds) for ip, seconds in blocks.items()),
+            *(self._element("add", target, seconds) for target, seconds in targets.items()),
         )
 
     def block(self, ip: str, seconds: float) -> None:
+        target = self._target(ip)
         try:
             # Sozinha, esta operação é cinco vezes mais rápida, o que faz diferença num ataque de centenas de IPs
-            self._run(self._element("create", ip, seconds))
+            self._run(self._element("create", target, seconds))
         except FirewallError:
             # A tabela sumiu ou o IP já estava nela. Em kernels antigos, adicionar de novo não renova o prazo, e
             # remover antes funciona em todos
-            self._run(self.STRUCTURE, *self._removal(ip), self._element("add", ip, seconds))
+            self._run(self.STRUCTURE, *self._removal(ip), self._element("add", target, seconds))
         self._drop_connections(ip)
 
     def unblock(self, *ips: str) -> None:
@@ -209,7 +236,7 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
 
     def is_blocked(self, ip: str) -> bool:
         try:
-            self._run(self._element("get", ip))
+            self._run(self._element("get", self._target(ip)))
         except FirewallError:
             return False
         return True
@@ -240,12 +267,18 @@ add rule {TABLE} entrada ip6 saddr @bloqueados6 drop
 
     def _removal(self, ip: str) -> tuple[str, str]:
         # Remover quem não está na lista é um erro, por isso o IP é adicionado antes
-        return self._element("add", ip, 1), self._element("delete", ip)
+        target = self._target(ip)
+        return self._element("add", target, 1), self._element("delete", target)
 
-    def _element(self, verb: str, ip: str, seconds: float | None = None) -> str:
+    def _target(self, ip: str) -> str:
         address = ipaddress.ip_address(normalize_ip(ip))
+        return ipv6_block_target(ip) if address.version == 6 else str(address)
+
+    def _element(self, verb: str, target: str, seconds: float | None = None) -> str:
+        network = ipaddress.ip_network(target, strict=False)
         timeout = "" if seconds is None else f" timeout {max(1, math.ceil(seconds))}s"
-        return f"{verb} element {self.TABLE} bloqueados{address.version} {{ {address}{timeout} }}"
+        shown = str(network.network_address) if network.prefixlen == network.max_prefixlen else str(network)
+        return f"{verb} element {self.TABLE} bloqueados{network.version} {{ {shown}{timeout} }}"
 
     def _run(self, *commands: str) -> None:
         """Executa tudo em uma única transação: ou vale inteira, ou nada muda"""

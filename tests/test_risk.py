@@ -49,6 +49,8 @@ def test_login_aceito_so_conta_se_vier_depois_das_falhas():
     failures = [login(time=t, port=t) for t in (10, 11, 12)]
     assert collect_facts(failures + [login("login_aceito", time=13)])["login_aceito_apos_falhas"]
     assert not collect_facts(failures + [login("login_aceito", time=9)])["login_aceito_apos_falhas"]
+    other = failures + [login("login_aceito", user="maria", time=13)]
+    assert not collect_facts(other)["login_aceito_apos_falhas"]
 
 
 @pytest.mark.parametrize("failures, score", [(2, 0), (3, 15), (5, 40), (10, 70), (50, 70)])
@@ -111,13 +113,20 @@ def test_vale_o_pico_da_enxurrada_e_nao_a_soma():
     ]
 
 
-@pytest.mark.parametrize("attempts, score, action", [(1, 40, "monitorar"), (3, 70, "bloquear")])
-def test_pontos_por_injecao_de_sql(attempts, score, action):
+@pytest.mark.parametrize("attempts", [1, 3, 8])
+def test_pontos_por_injecao_de_sql(attempts):
     events = [injection("união de consultas", "atraso proposital")] * attempts
     facts = collect_facts(events)
-    assert assess(facts).score == score and facts["tentativas_de_injecao_de_sql"] == attempts
+    assert assess(facts).score == 40 and facts["tentativas_de_injecao_de_sql"] == attempts
     assert facts["tecnicas_de_injecao_de_sql"] == ["atraso proposital", "união de consultas"]
-    assert (decide(events).action, decide(events).attack_type) == (action, "injeção de SQL")
+    assert (decide(events).action, decide(events).attack_type) == ("monitorar", "injeção de SQL")
+
+
+def test_injecao_de_sql_sozinha_nao_bloqueia_mesmo_se_a_ia_pedir():
+    facts = collect_facts([injection("união de consultas")] * 5)
+    asked = Decision("bloquear", 60, "ia", "injeção de SQL", "várias tentativas")
+    result = apply_guardrails(asked, assess(facts), facts=facts)
+    assert result.action == "monitorar" and "SQL" in result.adjustment
 
 
 def test_ataque_misto_leva_o_nome_do_mais_grave():
