@@ -94,10 +94,12 @@ def test_pico_de_visitas_e_observado_e_nao_bloqueado(storage, ddos):
 def test_invasao_no_meio_de_um_ataque_distribuido_tem_alerta_proprio(storage, ddos, attack, agent, clock):
     ddos(BOTS)
     attack(5, ip="45.33.32.200")
+    assert agent.firewall.is_blocked("45.33.32.200")
     event = parse_sshd_message("Accepted password for root from 45.33.32.200 port 9 ssh2")
     agent.submit({**event, "time": clock()})
     agent.step()
-    assert "45.33.32.200: conta comprometida" in storage.recent_alerts()[0]["message"]
+    messages = " ".join(alert["message"] for alert in storage.recent_alerts())
+    assert "45.33.32.200" in messages and ("força bruta" in messages or "conta comprometida" in messages)
 
 
 def syn_flood(clock, contained=True):
@@ -146,6 +148,26 @@ def test_udp_flood_gera_aviso_e_nenhum_bloqueio(agent, storage, clock):
     event = {"source": "trafego", "ip": "", "kind": "udp_flood", "details": {"rate": 2400}, "time": clock()}
     agent.handle_event(event)
     assert len(storage.recent_alerts()) == 1 and "2.400 datagramas" in storage.recent_alerts()[0]["message"]
+    assert not storage.recent_decisions() and not storage.active_blocks()
+
+
+def test_icmp_flood_gera_aviso_e_nenhum_bloqueio(agent, storage, clock):
+    event = {"source": "trafego", "ip": "", "kind": "icmp_flood", "details": {"rate": 1800}, "time": clock()}
+    agent.handle_event(event)
+    assert len(storage.recent_alerts()) == 1 and "1.800 mensagens ICMP" in storage.recent_alerts()[0]["message"]
+    assert not storage.recent_decisions() and not storage.active_blocks()
+
+
+def test_proxy_na_frente_avisa_e_nao_bloqueia(agent, storage, clock):
+    event = {
+        "source": "trafego",
+        "ip": "",
+        "kind": "proxy_na_frente",
+        "details": {"ips": ["104.16.0.9"], "conexoes": 120},
+        "time": clock(),
+    }
+    agent.handle_event(event)
+    assert len(storage.recent_alerts()) == 1 and "IPS_PROTEGIDOS" in storage.recent_alerts()[0]["message"]
     assert not storage.recent_decisions() and not storage.active_blocks()
 
 

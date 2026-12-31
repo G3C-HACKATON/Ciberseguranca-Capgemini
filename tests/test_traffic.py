@@ -15,11 +15,14 @@ import traffic
 from conftest import REAL_POPEN, REAL_RUN
 from traffic import (
     FloodMeter,
+    IcmpFloodMeter,
     IdleMeter,
+    ProxyFrontMeter,
     Service,
     SiteLog,
     SynFloodMeter,
     UdpFloodMeter,
+    read_icmp_messages,
     read_services,
     read_syn_overflow,
     read_udp_datagrams,
@@ -291,6 +294,67 @@ def test_pouco_udp_nao_e_flood(clock):
         total += 20
         clock.advance(1)
     assert events == []
+
+
+def test_le_as_mensagens_icmp_do_kernel(monkeypatch):
+    monkeypatch.setattr(
+        traffic,
+        "read_lines",
+        {
+            "/proc/net/snmp": ["Icmp: InMsgs InErrors", "Icmp: 900 1"],
+            "/proc/net/snmp6": ["Icmp6InMsgs 25"],
+        }.__getitem__,
+    )
+    assert read_icmp_messages() == 925
+
+
+def test_icmp_flood_e_relatado_sem_apontar_ip(clock):
+    meter, seen, total = IcmpFloodMeter(clock), {}, 10_000
+    for second in range(25):
+        for event in meter.update(total):
+            seen[second] = event
+        total += 800
+        clock.advance(1)
+    assert set(seen) == {1, 11, 21}
+    assert seen[1]["ip"] == "" and seen[1]["kind"] == "icmp_flood" and seen[1]["details"]["rate"] == 800
+
+
+def test_pouco_icmp_nao_e_flood(clock):
+    meter, total = IcmpFloodMeter(clock), 0
+    events = []
+    for _ in range(10):
+        events += meter.update(total)
+        total += 20
+        clock.advance(1)
+    assert events == []
+
+
+def test_poucos_ips_com_quase_todas_as_conexoes_parecem_um_proxy(clock):
+    meter = ProxyFrontMeter(clock)
+    visitors = {VISITOR: 90, OTHER: 5}
+    assert meter.update(visitors) == []
+    clock.advance(14)
+    assert meter.update(visitors) == []
+    clock.advance(1)
+    event = meter.update(visitors)[0]
+    assert event["kind"] == "proxy_na_frente" and event["details"]["ips"] == [VISITOR]
+
+
+def test_muitos_ips_nao_parecem_um_proxy(clock):
+    meter = ProxyFrontMeter(clock)
+    visitors = {f"198.51.100.{n}": 20 for n in range(20)}
+    assert meter.update(visitors) == []
+    clock.advance(20)
+    assert meter.update(visitors) == []
+
+
+def test_cdn_ja_listada_nao_dispara_o_aviso_de_proxy(clock):
+    meter = ProxyFrontMeter(clock, expected=lambda ip: ip.startswith("104.16."))
+    visitors = {"104.16.0.1": 200, VISITOR: 3}
+    clock.advance(20)
+    assert meter.update(visitors) == []
+    clock.advance(20)
+    assert meter.update(visitors) == []
 
 
 def reported(events):

@@ -23,6 +23,7 @@ Um agente que defende um servidor Linux sozinho. Ele percebe ataques de negaçã
 | HTTP flood | conta as requisições de cada IP no log do site |
 | SYN flood | vê transbordar a fila de pedidos de conexão do Linux, que é quem o contém, e avisa |
 | UDP flood | vê o volume de datagramas UDP e avisa, sem bloquear, porque a origem pode ser falsa |
+| ICMP flood | vê o volume de mensagens ICMP e avisa, sem bloquear, pelo mesmo motivo |
 | DDoS | nota que vários IPs fazem isso ao mesmo tempo |
 | Injeção de SQL | procura comandos de SQL nos endereços pedidos ao site |
 | Força bruta e senha descoberta | acompanha as tentativas de login no log do SSH |
@@ -93,13 +94,17 @@ Assumem quando a IA está sem chave, falha, demora mais de 10 segundos ou atinge
 | 3 usuários inexistentes tentados | +20 |
 | Tentar entrar, injetar SQL ou tocar na porta-isca durante um DDoS de outros IPs | +20 |
 | Já estava em observação por um incidente anterior | +20 |
+| Já foi bloqueado nos últimos 30 dias | +20 |
 | Confiança de abuso a partir de 75% no AbuseIPDB | +20 |
 | 3 detecções no VirusTotal | +10 |
 
 - **Menos de 40, evidência fraca:** registra.
 - **De 40 a 69, média:** observa por 24 horas e alerta.
 - **A partir de 70, forte:** bloqueia por 1 hora, ou por 24 horas se for reincidente, e alerta.
-- **Login aceito depois de 5 falhas:** observa e alerta, sem bloquear, porque pode ser o dono da conta.
+- **Login aceito depois de 5 falhas espaçadas:** observa e alerta, sem bloquear, porque pode ser o dono da conta.
+- **Login aceito depois de 8 ou mais falhas rápidas:** bloqueia, porque a senha foi descoberta.
+- **Força bruta curta com outro sinal** (porta-isca, reputação ruim, reincidência, usuários inexistentes ou DDoS de outros IPs): bloqueia, mesmo abaixo de 70 pontos.
+- Dezenas de conexões somadas a erros lentos de senha, ou a um pico de pedidos de uma operadora, não viram bloqueio: isso é muita gente atrás do mesmo IP.
 
 Os valores ficam em `config.py`.
 
@@ -211,11 +216,11 @@ Parar o agente não solta os IPs já bloqueados: eles saem no fim do prazo ou co
 ## Limites
 
 - **Não segura um ataque que enche a conexão com a internet** (DDoS volumétrico). Nenhum programa no próprio servidor segura, porque o tráfego já ocupou o caminho quando chega. Isso se resolve antes, no provedor ou em uma CDN. O agente cuida dos ataques que esgotam o servidor.
-- Só pune quem completa a conexão. Antes disso, o endereço de origem pode ser falsificado, e o agente acabaria bloqueando inocentes. Por isso, num SYN flood, feito de pedidos que nunca se completam, ele avisa e não bloqueia: quem mantém o serviço no ar é o próprio Linux, com SYN cookies, ligados por padrão. Se estiverem desligados, o aviso diz como ligá-los.
+- Só pune quem completa a conexão. Antes disso, o endereço de origem pode ser falsificado, e o agente acabaria bloqueando inocentes. Por isso, num SYN flood, feito de pedidos que nunca se completam, ele avisa e não bloqueia: quem mantém o serviço no ar é o próprio Linux, com SYN cookies, ligados por padrão. Se estiverem desligados, o aviso diz como ligá-los. UDP e ICMP floods também só geram aviso, pelo mesmo motivo.
 - O Slowloris demora mais para ser percebido: de 10 a 20 segundos no Apache e cerca de um minuto no nginx, que cai para 20 segundos com `client_header_timeout 20s;` na configuração dele.
 - Muitos robôs que fazem poucos pedidos cada um, como um visitante comum, se parecem com um pico de visitas e podem passar. Também passa quem pede direito e recebe a resposta aos poucos.
 - A injeção de SQL é reconhecida pelo endereço da página. O que vai no corpo de um formulário não aparece no log. O agente observa e avisa, sem bloquear o IP só por isso, e não substitui um site bem programado.
-- Atrás de uma CDN ou de um proxy, quem chega ao firewall é ele, e não o visitante. O agente percebe e avisa, mas quem precisa barrar é a CDN.
+- Atrás de uma CDN ou de um proxy, quem chega ao firewall é ele, e não o visitante. O agente avisa quando poucos IPs concentram as conexões, mas não os protege sozinho: um único atacante também pode concentrar o movimento. Quem precisa barrar é a CDN, e os IPs dela entram em `IPS_PROTEGIDOS`.
 - Em um site dentro de contêiner, o agente só enxerga o log, e não as conexões.
 - Não substitui antivírus, atualizações nem um sistema completo de detecção de intrusão.
 - O bloqueio vale para o IP inteiro. Quem divide o endereço com o atacante, em uma empresa ou VPN, também fica de fora.

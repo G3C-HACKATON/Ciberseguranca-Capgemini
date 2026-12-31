@@ -152,10 +152,35 @@ def test_regras_por_nivel():
     assert decide([login(port=n) for n in range(10)], previous_blocks=1).minutes == 24 * 60
 
 
-def test_regras_nao_bloqueiam_quem_acabou_de_entrar():
+def test_regras_bloqueiam_quem_descobriu_a_senha_em_tentativas_rapidas():
     events = [login(port=n, time=n) for n in range(12)] + [login("login_aceito", time=20)]
     decision = decide(events)
+    assert (decision.action, decision.attack_type) == ("bloquear", "conta comprometida")
+
+
+def test_regras_ainda_observam_o_dono_que_errou_a_senha_com_calma_e_entrou():
+    events = [login(user="maria", port=n, time=n * 20) for n in range(7)] + [login("login_aceito", "maria", time=160)]
+    decision = decide(events)
     assert (decision.action, decision.attack_type) == ("monitorar", "conta comprometida")
+
+
+def test_login_aceito_nao_esconde_uma_enxurrada():
+    events = [login(port=n, time=n) for n in range(6)] + [login("login_aceito", time=10), flood("sem_pedido", 40)]
+    assert decide(events).action == "bloquear"
+
+
+def test_escritorio_com_erro_de_senha_nao_e_bloqueado():
+    events = [flood("conexoes", 60)] + [login(user="maria", port=n, time=n * 20) for n in range(6)]
+    facts = collect_facts(events)
+    assert assess(facts).score < HIGH_SCORE
+    assert decide(events).action != "bloquear"
+
+
+def test_operadora_em_pico_nao_e_bloqueada():
+    events = [flood("conexoes", 70), flood("requisicoes", 40)]
+    facts = collect_facts(events)
+    assert assess(facts).score < HIGH_SCORE
+    assert decide(events).action != "bloquear"
 
 
 def test_poucos_erros_antes_de_entrar_sao_erro_de_senha():

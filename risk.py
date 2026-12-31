@@ -17,6 +17,7 @@ from config import (
     MEDIUM_SCORE,
     MIN_BLOCK_MINUTES,
     OPEN_CONNECTION_POINTS,
+    PREVIOUS_BLOCK_POINTS,
     REQUEST_POINTS,
     RULE_BLOCK_MINUTES,
     RULE_REPEAT_BLOCK_MINUTES,
@@ -68,6 +69,11 @@ COMMON_TARGETS = {
 
 # A partir de quantas falhas um login aceito chama atenção
 FAILURES_BEFORE_LOGIN = 3
+# Pessoa que erra a senha costuma levar vários segundos entre uma tentativa e outra
+SLOW_LOGIN_SECONDS = 8
+FAST_LOGIN_SECONDS = 3
+# Muitas falhas rápidas e depois um login: a senha foi descoberta, não digitada de novo
+COMPROMISE_FAILURES = 8
 
 
 @dataclass(frozen=True)
@@ -166,7 +172,7 @@ def is_distributed(facts: dict[str, Any]) -> bool:
 def reveals_ddos(event: dict[str, Any]) -> bool:
     """Diz se o evento faz parte de um ataque de muitos IPs, e não de um pico de visitas"""
     if event["kind"] != "enxurrada":
-        return event["kind"] in ("syn_flood", "udp_flood")
+        return event["kind"] in ("syn_flood", "udp_flood", "icmp_flood")
     # Dezenas de conexões vindas de vários IPs podem ser só muita gente, porque operadoras põem centenas de clientes
     # atrás de cada um. É um ataque conjunto quando não completam pedidos, ou quando pedem demais
     details = event["details"]
@@ -175,6 +181,34 @@ def reveals_ddos(event: dict[str, Any]) -> bool:
 
 def _count(number: int, singular: str, plural: str) -> str:
     return f"{number} {singular if number == 1 else plural}"
+
+
+def _slow_password_mistakes(facts: dict[str, Any]) -> bool:
+    """Pessoa errando a própria senha: poucas contas, tentativas espaçadas, sem mirar as contas visadas"""
+    pace = facts["segundos_entre_tentativas"]
+    return bool(
+        facts["falhas_de_login"]
+        and not facts["mirou_contas_visadas"]
+        and facts["usuarios_inexistentes"] == 0
+        and (pace is None or pace >= SLOW_LOGIN_SECONDS)
+    )
+
+
+def _shared_address_flood_points(facts: dict[str, Any]) -> tuple[int, int, int]:
+    """Pontos de enxurrada, sem somar o movimento normal de muita gente atrás do mesmo IP"""
+    connections = points_for(OPEN_CONNECTION_POINTS, facts["pico_de_conexoes_abertas"])
+    idle = points_for(IDLE_CONNECTION_POINTS, facts["conexoes_sem_pedido_completo"])
+    requests = points_for(REQUEST_POINTS, facts["pico_de_requisicoes_por_segundo"])
+    joint = is_distributed(facts) and (
+        facts["conexoes_sem_pedido_completo"] or facts["pico_de_requisicoes_por_segundo"]
+    )
+    # Operadora em pico: dezenas de conexões e dezenas de pedidos. Sozinhas, as duas medidas médias não são um ataque
+    if connections == MEDIUM_SCORE and requests == MEDIUM_SCORE and not idle and not joint:
+        connections = 0
+    # Escritório: muita gente navegando, e alguém de lá erra a senha com calma
+    if connections == MEDIUM_SCORE and _slow_password_mistakes(facts) and not idle:
+        connections = 0
+    return connections, idle, requests
 
 
 def assess(facts: dict[str, Any]) -> Assessment:
@@ -187,6 +221,7 @@ def assess(facts: dict[str, Any]) -> Assessment:
         or facts["contatos_na_porta_isca"]
         or facts["tentativas_de_injecao_de_sql"]
     )
+    connections, idle, requests = _shared_address_flood_points(facts)
     evidence = [
         (
             points_for(LOGIN_FAILURE_POINTS, facts["falhas_de_login"]),
@@ -196,18 +231,12 @@ def assess(facts: dict[str, Any]) -> Assessment:
             points_for(DECOY_CONTACT_POINTS, facts["contatos_na_porta_isca"]),
             _count(facts["contatos_na_porta_isca"], "contato na porta-isca", "contatos na porta-isca"),
         ),
+        (connections, f"{facts['pico_de_conexoes_abertas']} conexões abertas ao mesmo tempo"),
         (
-            points_for(OPEN_CONNECTION_POINTS, facts["pico_de_conexoes_abertas"]),
-            f"{facts['pico_de_conexoes_abertas']} conexões abertas ao mesmo tempo",
-        ),
-        (
-            points_for(IDLE_CONNECTION_POINTS, facts["conexoes_sem_pedido_completo"]),
+            idle,
             _count(facts["conexoes_sem_pedido_completo"], "conexão", "conexões") + " sem um pedido completo",
         ),
-        (
-            points_for(REQUEST_POINTS, facts["pico_de_requisicoes_por_segundo"]),
-            f"{facts['pico_de_requisicoes_por_segundo']} requisições por segundo",
-        ),
+        (requests, f"{facts['pico_de_requisicoes_por_segundo']} requisições por segundo"),
         (
             points_for(DISTRIBUTED_POINTS, facts["ips_na_mesma_enxurrada"]) if joint else 0,
             f"ataque conjunto de {facts['ips_na_mesma_enxurrada']} IPs",
@@ -225,6 +254,10 @@ def assess(facts: dict[str, Any]) -> Assessment:
             "durante um DDoS de outros IPs",
         ),
         (WATCHED_BEFORE_POINTS if facts["ja_estava_em_monitoramento"] else 0, "já estava em monitoramento"),
+        (
+            PREVIOUS_BLOCK_POINTS if facts["bloqueios_nos_ultimos_30_dias"] else 0,
+            "já foi bloqueado nos últimos 30 dias",
+        ),
         (points_for(ABUSEIPDB_POINTS, abuse), f"AbuseIPDB: {abuse}% de confiança de abuso"),
         (points_for(VIRUSTOTAL_POINTS, detections), f"VirusTotal: {_count(detections, 'detecção', 'detecções')}"),
     ]
@@ -253,17 +286,58 @@ def attack_type(facts: dict[str, Any]) -> AttackType:
     return "indeterminado"
 
 
+def _fast_login(facts: dict[str, Any]) -> bool:
+    pace = facts["segundos_entre_tentativas"]
+    return pace is not None and pace <= FAST_LOGIN_SECONDS
+
+
+def flood_requires_block(facts: dict[str, Any]) -> bool:
+    """Enxurrada que já tira o serviço do ar, mesmo que no meio dela alguém tenha entrado na conta"""
+    idle = facts["conexoes_sem_pedido_completo"]
+    requests = facts["pico_de_requisicoes_por_segundo"]
+    connections = facts["pico_de_conexoes_abertas"]
+    if idle >= 10 or requests >= 100 or connections >= 150 or facts["contatos_na_porta_isca"] >= 3:
+        return True
+    return is_distributed(facts) and bool(idle or requests)
+
+
+def password_was_found(facts: dict[str, Any]) -> bool:
+    """Muitas falhas rápidas e depois um login: não é o dono que lembrou a senha"""
+    return facts["login_aceito_apos_falhas"] and facts["falhas_de_login"] >= COMPROMISE_FAILURES and _fast_login(facts)
+
+
+def corroborated_intrusion(facts: dict[str, Any]) -> bool:
+    """Força bruta curta que, sozinha, não chega a 70 pontos, mas já não tem explicação inocente"""
+    if not _fast_login(facts) or facts["falhas_de_login"] < 4:
+        return False
+    reputation = facts["reputacao"]
+    notorious = (reputation.get("abuseipdb_confianca") or 0) >= 75 or (reputation.get("virustotal_deteccoes") or 0) >= 3
+    invading_in_ddos = facts["ddos_de_outros_ips_em_andamento"] and (
+        facts["mirou_contas_visadas"] or facts["falhas_de_login"] >= 5
+    )
+    return bool(
+        facts["usuarios_inexistentes"] >= 4
+        or facts["bloqueios_nos_ultimos_30_dias"]
+        or notorious
+        or facts["contatos_na_porta_isca"]
+        or facts["ja_estava_em_monitoramento"]
+        or invading_in_ddos
+    )
+
+
 def rule_decision(facts: dict[str, Any], assessment: Assessment) -> Decision:
     """Decisão de reserva, para quando a IA não responde"""
     action: Action = "registrar"
     minutes = 0
-    if facts["login_aceito_apos_falhas"] and facts["falhas_de_login"] >= 5:
-        # Pode ser o próprio dono da conta. Sem a IA para pesar o contexto, observar e avisar é o mais seguro
-        action = "monitorar"
-    elif assessment.score >= HIGH_SCORE:
+    owner_maybe = facts["login_aceito_apos_falhas"] and facts["falhas_de_login"] >= 5 and not password_was_found(facts)
+    if (
+        flood_requires_block(facts)
+        or password_was_found(facts)
+        or (not owner_maybe and (assessment.score >= HIGH_SCORE or corroborated_intrusion(facts)))
+    ):
         action = "bloquear"
         minutes = RULE_REPEAT_BLOCK_MINUTES if facts["bloqueios_nos_ultimos_30_dias"] else RULE_BLOCK_MINUTES
-    elif assessment.score >= MEDIUM_SCORE:
+    elif owner_maybe or assessment.score >= MEDIUM_SCORE:
         action = "monitorar"
     justification = "; ".join(assessment.reasons)
     return Decision(action, minutes, "regras", attack_type(facts), justification[:1].upper() + justification[1:] + ".")

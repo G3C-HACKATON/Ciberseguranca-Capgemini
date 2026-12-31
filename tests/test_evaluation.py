@@ -26,7 +26,7 @@ def test_so_ha_casos_que_o_agente_mandaria_julgar():
 def test_sem_a_chave_mede_so_as_regras():
     report = evaluate()
     assert "Regras de reserva: " in report and "A IA não foi avaliada: chave não configurada no .env." in report
-    assert "Descobre a senha do root" in report and "IA (" not in report
+    assert "36 de 36 acertos" in report and "IA (" not in report
 
 
 def test_mede_a_ia_com_os_mesmos_casos(openai):

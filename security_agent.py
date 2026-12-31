@@ -27,7 +27,7 @@ from risk import (
 )
 from storage import Storage
 from threat_intelligence import AIUnavailable, ThreatIntelligence
-from traffic import describe_syn_flood, describe_udp_flood
+from traffic import describe_icmp_flood, describe_proxy_front, describe_syn_flood, describe_udp_flood
 
 DAY = 24 * 60 * 60
 HISTORY_DAYS = 30
@@ -81,6 +81,8 @@ class SecurityAgent:
         self._distributed_alerts: dict[Action, float] = {}  # ação → quando se avisou de um ataque distribuído
         self._syn_flood = (0.0, True)  # último SYN flood: (quando, se o Linux o continha)
         self._udp_flood = 0.0
+        self._icmp_flood = 0.0
+        self._proxy_front = 0.0
         self._last_ddos = 0.0
         self._last_heartbeat = self._last_cleanup = self._last_purge = 0.0
         self._last_ai_check = clock()
@@ -108,6 +110,12 @@ class SecurityAgent:
         self.logger.log_activity(
             f"Agente iniciado no modo {self.config.mode}, com firewall {self.firewall.name}", "success"
         )
+        if self.config.mode != "demo" and not self.config.protected_ips:
+            self.logger.log_activity(
+                "IPS_PROTEGIDOS está vazio. Se você entra de fora da rede local, ou o site fica atrás de CDN, "
+                "coloque esses IPs na lista antes de proteger.",
+                "warning",
+            )
         self._workers.submit(self.threat_intel.check_ai)
         try:
             while not self._stopping:
@@ -232,6 +240,12 @@ class SecurityAgent:
         if event["kind"] == "udp_flood":
             self._report_udp_flood(event)
             return
+        if event["kind"] == "icmp_flood":
+            self._report_icmp_flood(event)
+            return
+        if event["kind"] == "proxy_na_frente":
+            self._report_proxy_front(event)
+            return
         ip = event["ip"]
         # O limite é por tipo: o login que deu certo não pode ser descartado por vir depois de uma enxurrada de falhas
         if sum(known["kind"] == event["kind"] for known in self._recent_events(ip)) < EVENTS_PER_IP:
@@ -259,6 +273,26 @@ class SecurityAgent:
             self.logger.log_activity(f"🌊 UDP flood em andamento: {text}", "warning")
             self._workers.submit(self.notifier.notify, "UDP flood", f"🚨 UDP flood em andamento\n{text}", urgent=True)
         self._udp_flood = event["time"]
+
+    def _report_icmp_flood(self, event: dict[str, Any]) -> None:
+        """A origem ICMP pode ser falsa: avisa e não bloqueia, como no UDP flood"""
+        self.storage.add_event(event)
+        if event["time"] - self._icmp_flood > EVIDENCE_WINDOW:
+            text = describe_icmp_flood(**event["details"])
+            self.logger.log_activity(f"🌊 ICMP flood em andamento: {text}", "warning")
+            self._workers.submit(self.notifier.notify, "ICMP flood", f"🚨 ICMP flood em andamento\n{text}", urgent=True)
+        self._icmp_flood = event["time"]
+
+    def _report_proxy_front(self, event: dict[str, Any]) -> None:
+        """Avisa que poucos IPs concentram o site. Não bloqueia: pode ser a CDN ou o próprio ataque"""
+        self.storage.add_event(event)
+        if event["time"] - self._proxy_front > EVIDENCE_WINDOW:
+            text = describe_proxy_front(**event["details"])
+            self.logger.log_activity(f"Os acessos ao site se concentram em poucos IPs: {text}", "warning")
+            self._workers.submit(
+                self.notifier.notify, "CDN ou proxy", f"Poucos IPs concentram as conexões do site\n{text}"
+            )
+        self._proxy_front = event["time"]
 
     def _evidence_start(self, ip: str) -> float:
         # Um desbloqueio manual zera as evidências anteriores, senão o IP seria bloqueado de novo em seguida
@@ -302,6 +336,9 @@ class SecurityAgent:
         weight = score, breached, volume = self._weigh(self._gather(ip))
         start = self._evidence_start(ip)
         with self._lock:
+            # O bloqueio pode ter sido gravado depois da primeira consulta: pontos de reincidência não pedem outra decisão
+            if self.storage.active_block(ip):
+                return
             when, last_score, last_breached, last_volume = self._decided.get(ip, (0, 0, False, 0))
             if score == 0 or ip in self._deciding:
                 return
@@ -326,21 +363,24 @@ class SecurityAgent:
 
     def _decide(self, ip: str) -> None:
         try:
-            facts = self._gather(ip)
-            with self._lock:
-                crowded = is_distributed(facts) or len(self._deciding) > MAX_WAITING_FOR_AI
-            if not crowded:
-                self._look_up_reputation(ip)
+            if block := self.storage.active_block(ip):
+                self._confirm_block(block)
+            else:
                 facts = self._gather(ip)
-            assessment = assess(facts)
-            with self._lock:
-                # A evidência pode ter crescido na fila: vale a que a decisão está usando
-                self._decided[ip] = (self._clock(), *self._weigh(facts))
-            protected_reason = self.protected_ips.reason(ip)
-            max_minutes = 0 if protected_reason else max_block_minutes(assessment.score)
-            decision = self._choose(facts, assessment, max_minutes, crowded)
-            decision = apply_guardrails(decision, assessment, protected_reason, facts)
-            self._carry_out(ip, decision, assessment, facts)
+                with self._lock:
+                    crowded = is_distributed(facts) or len(self._deciding) > MAX_WAITING_FOR_AI
+                if not crowded:
+                    self._look_up_reputation(ip)
+                    facts = self._gather(ip)
+                assessment = assess(facts)
+                with self._lock:
+                    # A evidência pode ter crescido na fila: vale a que a decisão está usando
+                    self._decided[ip] = (self._clock(), *self._weigh(facts))
+                protected_reason = self.protected_ips.reason(ip)
+                max_minutes = 0 if protected_reason else max_block_minutes(assessment.score)
+                decision = self._choose(facts, assessment, max_minutes, crowded)
+                decision = apply_guardrails(decision, assessment, protected_reason, facts)
+                self._carry_out(ip, decision, assessment, facts)
         except Exception as e:  # noqa: BLE001 - sem isto, a thread engoliria o erro em silêncio
             self.logger.log_activity(f"Erro ao decidir sobre {ip}: {type(e).__name__}: {e}", "error")
             with self._lock:

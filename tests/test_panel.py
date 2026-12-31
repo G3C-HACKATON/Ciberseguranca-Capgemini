@@ -85,6 +85,28 @@ def test_ataque_distribuido_ocupa_um_cartao_e_nao_esconde_o_outro_ataque(panel, 
     assert {metric.label: metric.value for metric in panel.metric}["Bloqueados agora"] == "16"
 
 
+def test_icmp_e_proxy_aparecem_no_painel(panel, live_agent):
+    live_agent.submit(
+        {"source": "trafego", "ip": "", "kind": "icmp_flood", "details": {"rate": 1800}, "time": time.time()}
+    )
+    live_agent.submit(
+        {
+            "source": "trafego",
+            "ip": "",
+            "kind": "proxy_na_frente",
+            "details": {"ips": ["104.16.0.9"], "conexoes": 120},
+            "time": time.time(),
+        }
+    )
+    live_agent.step()
+    live_agent.step()
+    panel.run()
+    assert not panel.exception
+    assert "ICMP flood em andamento" in texts(panel.error).replace("\\", "")
+    assert "Poucos IPs concentram as conexões do site" in texts(panel.warning).replace("\\", "")
+    assert "IPS_PROTEGIDOS" in texts(panel.warning).replace("\\", "")
+
+
 def test_syn_flood_aparece_enquanto_dura(panel, live_agent):
     def report(contained, ago):
         details = {"rate": 8700, "contained": contained}

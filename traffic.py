@@ -28,6 +28,12 @@ SYN_FLOOD = 100  # por segundo. Os pedidos de conexão que chegam com a fila dos
 SYN_REPORT_INTERVAL = 10  # segundos entre um relato e outro, enquanto um SYN flood continua
 UDP_FLOOD = 500  # datagramas por segundo. Abaixo disso o movimento normal da máquina não dispara o aviso
 UDP_REPORT_INTERVAL = 10
+ICMP_FLOOD = 500  # mensagens por segundo. Ping isolado não chega perto disso
+ICMP_REPORT_INTERVAL = 10
+PROXY_CONNECTIONS = 40  # abaixo disso, um IP sozinho ainda pode ser um visitante pesado
+PROXY_SHARE = 0.85  # fração das conexões nas mãos de poucos IPs
+PROXY_HOLD = 15  # segundos em que essa concentração precisa durar, para não confundir com um pico
+PROXY_MAX_IPS = 5
 # Nestes serviços é o servidor que fala primeiro (FTP, SSH, e-mail e MySQL): esperar calado é o normal
 GREETING_PORTS = {21, 22, 25, 110, 143, 587, 3306}
 
@@ -312,6 +318,116 @@ def describe_udp_flood(rate: int) -> str:
         f"{amount} A origem pode ser falsa, então ninguém é bloqueado. "
         "Um ataque desses se contém antes do servidor, no provedor ou em uma CDN."
     )
+
+
+def read_icmp_messages() -> int:
+    """Mensagens ICMP recebidas desde que a máquina ligou, IPv4 e IPv6"""
+    total = 0
+    rows = [line.split() for line in read_lines("/proc/net/snmp") if line.startswith("Icmp:")]
+    if len(rows) == 2:
+        counters = dict(zip(*rows, strict=False))
+        total += int(counters.get("InMsgs", 0))
+    for line in read_lines("/proc/net/snmp6"):
+        fields = line.split()
+        if len(fields) == 2 and fields[0] == "Icmp6InMsgs":
+            total += int(fields[1])
+    return total
+
+
+class IcmpFloodMeter:
+    """Percebe uma enxurrada ICMP. A origem pode ser falsa, então só avisa, sem bloquear ninguém"""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._measured: tuple[float, int] | None = None
+        self._reported = float("-inf")
+
+    def update(self, messages: int) -> list[dict[str, Any]]:
+        now = self._clock()
+        if self._measured and now - self._measured[0] < 1:
+            return []
+        when, last = self._measured or (now - 1, messages)
+        self._measured = now, messages
+        rate = (messages - last) / (now - when)
+        if rate < ICMP_FLOOD or now - self._reported < ICMP_REPORT_INTERVAL:
+            return []
+        self._reported = now
+        return [{"source": "trafego", "ip": "", "kind": "icmp_flood", "details": {"rate": round(rate)}}]
+
+
+def describe_icmp_flood(rate: int) -> str:
+    amount = f"{rate:,} mensagens ICMP por segundo.".replace(",", ".")
+    return (
+        f"{amount} A origem pode ser falsa, então ninguém é bloqueado. "
+        "Um ataque desses se contém antes do servidor, no provedor ou em uma CDN."
+    )
+
+
+class ProxyFrontMeter:
+    """Percebe quando poucos IPs concentram as conexões: o site pode estar atrás de uma CDN ou de um proxy.
+
+    Não bloqueia e não protege esses IPs sozinho: um único atacante também pode concentrar o movimento.
+    O aviso pede para colocá-los em IPS_PROTEGIDOS se forem mesmo a frente do site.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic, expected: IPFilter = lambda ip: False) -> None:
+        self._clock = clock
+        self._expected = expected
+        self._seen: tuple[tuple[str, ...], float] | None = None
+        self._reported = float("-inf")
+
+    def update(self, visitors: Mapping[str, int]) -> list[dict[str, Any]]:
+        now = self._clock()
+        visible = {ip: amount for ip, amount in visitors.items() if not self._expected(ip)}
+        front = _front_ips(visible)
+        if not front:
+            self._seen = None
+            return []
+        if self._seen is None or self._seen[0] != front:
+            self._seen = front, now
+            return []
+        if now - self._seen[1] < PROXY_HOLD or now - self._reported < REPORT_INTERVAL:
+            return []
+        self._reported = now
+        return [
+            {
+                "source": "trafego",
+                "ip": "",
+                "kind": "proxy_na_frente",
+                "details": {"ips": list(front), "conexoes": sum(visible.values())},
+            }
+        ]
+
+
+def _front_ips(visitors: Mapping[str, int]) -> tuple[str, ...]:
+    total = sum(visitors.values())
+    if total < PROXY_CONNECTIONS:
+        return ()
+    ranked = sorted(visitors, key=lambda ip: visitors[ip], reverse=True)
+    held: list[str] = []
+    taken = 0
+    for ip in ranked:
+        held.append(ip)
+        taken += visitors[ip]
+        if taken / total >= PROXY_SHARE:
+            break
+    if not held or len(held) > PROXY_MAX_IPS:
+        return ()
+    return tuple(sorted(held))
+
+
+def describe_proxy_front(ips: list[str], conexoes: int) -> str:
+    listed = ", ".join(ips)
+    amount = _count_connections(conexoes)
+    return (
+        f"{amount} chegam por {listed}. Se o site está atrás de uma CDN ou de um proxy, "
+        "coloque esses IPs em IPS_PROTEGIDOS: bloqueá-los tiraria os visitantes do ar. "
+        "Se forem o próprio ataque, não os proteja."
+    )
+
+
+def _count_connections(conexoes: int) -> str:
+    return f"{conexoes} conexões" if conexoes != 1 else "1 conexão"
 
 
 def describe_syn_flood(rate: int, contained: bool) -> str:
